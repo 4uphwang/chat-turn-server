@@ -11,13 +11,15 @@ export const LEDGER_MISMATCH_SQL = `
     USING (user_id)
   WHERE COALESCE(w.balance, 0) <> COALESCE(l.total, 0)`;
 
-/** 차감 없는 턴, 또는 환불 상태와 환불 줄이 안 맞는 턴. 0행이어야 한다. */
+/** 차감 없는 턴, 환불 상태와 환불 줄이 안 맞는 턴, 차감·환불 금액이 턴이 낸 금액(cost)과 다른 턴. 0행이어야 한다. */
 export const TURN_INVARIANT_SQL = `
   SELECT t.id FROM turns t
   LEFT JOIN ledger_entries d ON d.turn_id = t.id AND d.entry_type = 'debit'
   LEFT JOIN ledger_entries r ON r.turn_id = t.id AND r.entry_type = 'refund'
   WHERE d.id IS NULL
-     OR (t.status = 'refunded') <> (r.id IS NOT NULL)`;
+     OR (t.status = 'refunded') <> (r.id IS NOT NULL)
+     OR d.amount <> -t.cost
+     OR r.amount <> t.cost`;
 
 /** 마이그레이션이 넣는 처음 가격 */
 export const SEEDED_PRICE = 10;

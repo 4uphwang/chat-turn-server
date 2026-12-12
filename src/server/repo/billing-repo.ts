@@ -44,6 +44,8 @@ export class BillingRepo {
   /**
    * A4: 지갑을 잠가 같은 사용자의 충전을 한 줄로 세운 뒤, 같은 키 → 잔액 상한 순으로 확인한다.
    * 같은 키를 먼저 봐서, 상한에 닿은 뒤 이미 반영된 충전을 다시 보내도 거절이 아니라 applied:false를 받는다.
+   * 상한에는 생성 중인 턴이 쥔 금액도 센다. 그 턴이 환불되면 돌아올 돈이라, 빼고 세면 환불이 상한에 막혀 영영 끝나지 않는다.
+   * 턴 시작도 같은 지갑 잠금을 잡으므로, 잠금을 쥔 동안 "잔액 + 생성 중 금액"은 바뀌지 않는다.
    * 동시에 온 같은 키도 잠금 뒤에 확인하므로 한 번만 반영된다. 유니크 인덱스(ledger_credit_key_uq)는 최종 방어다.
    */
   async addCredits(userId: string, amount: number, idempotencyKey: string): Promise<CreditResult> {
@@ -57,7 +59,9 @@ export class BillingRepo {
         SELECT 1 FROM ledger_entries
         WHERE user_id = ${userId} AND entry_type = 'credit' AND idempotency_key = ${idempotencyKey}`);
       if (seen.rows.length > 0) return { kind: 'credited', balance, applied: false };
-      if (balance + amount > MAX_BALANCE) return { kind: 'over_limit', balance };
+      const held = await tx.execute<{ held: number }>(sql`
+        SELECT COALESCE(SUM(cost), 0)::int AS held FROM turns WHERE user_id = ${userId} AND status = 'generating'`);
+      if (balance + held.rows[0].held + amount > MAX_BALANCE) return { kind: 'over_limit', balance };
 
       await tx.execute(sql`
         INSERT INTO ledger_entries (user_id, amount, entry_type, idempotency_key)

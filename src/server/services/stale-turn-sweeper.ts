@@ -14,17 +14,27 @@ export async function sweepTurn(d: { billing: BillingRepo }, turnId: string): Pr
   return refunded;
 }
 
-export async function sweepStaleTurns(d: { billing: BillingRepo; turns: TurnRepo }, limit = 100): Promise<number> {
+/**
+ * 멈춘 턴을 batchSize개씩 골라 닫는다. 묶음이 꽉 차 있으면 남은 턴이 더 있다는 뜻이라 다음 묶음을 고른다
+ * (재시작 직후처럼 한 묶음보다 많이 쌓여도 한 번 실행으로 끝난다).
+ * 꽉 찬 묶음에서 하나도 닫지 못하면 같은 턴만 다시 고르게 되므로 멈추고, 남은 턴은 다음 회차가 맡는다.
+ */
+export async function sweepStaleTurns(d: { billing: BillingRepo; turns: TurnRepo }, batchSize = 100): Promise<number> {
   let swept = 0;
-  for (const turnId of await d.turns.findStaleTurnIds(limit)) {
-    try {
-      if (await sweepTurn(d, turnId)) swept += 1;
-    } catch (error) {
-      // 한 턴의 오류가 이번 회차의 나머지 턴을 막지 않게 한다. 실패한 턴은 그대로 남아 다음 회차에 다시 시도된다.
-      console.error(`[sweeper] could not close turn ${turnId}`, error);
+  for (;;) {
+    const ids = await d.turns.findStaleTurnIds(batchSize);
+    let closed = 0;
+    for (const turnId of ids) {
+      try {
+        if (await sweepTurn(d, turnId)) closed += 1;
+      } catch (error) {
+        // 한 턴의 오류가 나머지 턴을 막지 않게 한다. 실패한 턴은 그대로 남아 다음 회차에 다시 시도된다.
+        console.error(`[sweeper] could not close turn ${turnId}`, error);
+      }
     }
+    swept += closed;
+    if (ids.length < batchSize || closed === 0) return swept;
   }
-  return swept;
 }
 
 /**

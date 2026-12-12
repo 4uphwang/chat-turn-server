@@ -17,12 +17,12 @@ describe('TurnGenerator', () => {
   const handle = useTestDb();
   const turns = new TurnRepo(handle);
 
-  function setup(config: AppConfig = testConfig, billing = new BillingRepo(handle), turnRepo: TurnRepo = turns) {
+  function setup(config: AppConfig = testConfig, billing = new BillingRepo(handle), turnRepo: TurnRepo = turns, custom?: AiProvider) {
     const hub = new StreamHub();
     const calls = { providers: 0, streams: 0 };
     const providerFor = (b: ProviderBehavior): AiProvider => {
       calls.providers += 1;
-      const p = createFakeAiProvider(b, { charDelayMs: config.providerCharDelayMs });
+      const p = custom ?? createFakeAiProvider(b, { charDelayMs: config.providerCharDelayMs });
       return {
         stream(m, s) {
           calls.streams += 1;
@@ -99,6 +99,26 @@ describe('TurnGenerator', () => {
     expect(await turns.getTurn(id)).toMatchObject({ status: 'refunded', failureReason: 'PROVIDER_TIMEOUT' });
   });
 
+  it('a provider that stalls mid-answer: PROVIDER_TIMEOUT after providerTimeoutMs, no retry, full refund (S1)', async () => {
+    // 글자 셋을 보내고 응답 없이 멈춘다(연결이 조용히 죽은 경우). 끊어 줄 때까지 기다린다.
+    const stallAfterThree: AiProvider = {
+      async *stream(_message, signal) {
+        yield* ['가', '나', '다'];
+        await new Promise((_, reject) => signal.addEventListener('abort', () => reject(new Error('aborted')), { once: true }));
+      },
+    };
+    const { generator, calls, run } = setup({ ...testConfig, maxTurnMs: 2_000 }, undefined, undefined, stallAfterThree);
+    const startedAt = Date.now();
+    const { id, events } = await run({ type: 'ok' });
+    await generator.drain();
+    // 턴 전체 상한(2초)이 아니라 글자 사이 시간 초과(200ms)에서 끊긴다
+    expect(Date.now() - startedAt).toBeLessThan(1_000);
+    expect(calls.streams).toBe(1);
+    expect(deltas(events)).toHaveLength(3);
+    expect(await turns.getTurn(id)).toMatchObject({ status: 'refunded', failureReason: 'PROVIDER_TIMEOUT' });
+    expect(last(events)).toMatchObject({ event: 'error', data: { code: 'PROVIDER_TIMEOUT', refunded: true, balance: 50 } });
+  });
+
   it('turn cap: a slow answer keeps the lease alive but is cut at maxTurnMs (D4)', async () => {
     const { generator, run } = setup({ ...testConfig, maxTurnMs: 250 });
     const { id, events } = await run({ type: 'slow' });
@@ -120,7 +140,12 @@ describe('TurnGenerator', () => {
     const { id, events } = await run({ type: 'slow' });
     await sleep(50);
     expect((await billing.refundTurn(id, 'LEASE_EXPIRED', { owner: 'g1' })).refunded).toBe(true);
+    const sentAtRefund = deltas(events).length;
     await generator.drain();
+    // 다음 연장(100ms 뒤)에서 0행을 보고 바로 멈춘다. 끝까지(글자당 20ms × 전체) 보내지 않는다 (D4·D1: "다 읽고 환불"을 막음)
+    const sentAfterRefund = deltas(events).length - sentAtRefund;
+    expect(sentAfterRefund).toBeLessThanOrEqual(15);
+    expect(deltas(events).length).toBeLessThan(FAKE_RESPONSE.length);
     expect(await turns.getTurn(id)).toMatchObject({ status: 'refunded', failureReason: 'LEASE_EXPIRED', body: null });
     expect(last(events)).toMatchObject({ event: 'error', data: { code: 'LEASE_EXPIRED', refunded: true, balance: 50 } });
   });

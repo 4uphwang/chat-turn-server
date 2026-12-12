@@ -56,6 +56,44 @@ describe('stale-turn-sweeper', () => {
   });
 });
 
+describe('stale-turn-sweeper: more stale turns than one batch', () => {
+  const handle = useTestDb();
+  const billing = new BillingRepo(handle);
+  const turns = new TurnRepo(handle);
+
+  async function staleTurns(n: number) {
+    await billing.addCredits('u1', 10 * n, 'c-u1');
+    for (let i = 0; i < n; i++) {
+      await billing.debitAndStartTurn({ userId: 'u1', conversationId: `c${i}`, idempotencyKey: `k${i}`, owner: 'g', leaseMs: 1 });
+    }
+    await new Promise((r) => setTimeout(r, 10));
+  }
+
+  it('one run keeps taking batches until none is left (재시작 뒤 멈춘 턴이 한 묶음보다 많을 때)', async () => {
+    await staleTurns(5);
+    expect(await sweepStaleTurns({ billing, turns }, 2)).toBe(5);
+    expect(await turns.findStaleTurnIds()).toEqual([]);
+    expect(await turns.getBalance('u1')).toBe(50);
+  });
+
+  it('a full batch where nothing can be refunded ends the run instead of looping forever', async () => {
+    await staleTurns(3);
+    class AllBroken extends BillingRepo {
+      override async refundTurn(): Promise<never> {
+        throw new Error('db hiccup');
+      }
+    }
+    const silence = vi.spyOn(console, 'error').mockImplementation(() => {});
+    try {
+      expect(await sweepStaleTurns({ billing: new AllBroken(handle), turns }, 2)).toBe(0);
+    } finally {
+      silence.mockRestore();
+    }
+    // 원장 검사를 위해 남은 턴을 닫는다
+    expect(await sweepStaleTurns({ billing, turns })).toBe(3);
+  });
+});
+
 describe('periodic sweep (the in-server timer that instrumentation.ts starts)', () => {
   const handle = useTestDb();
   const billing = new BillingRepo(handle);

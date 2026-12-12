@@ -50,6 +50,22 @@ describe('billing-repo: credits and turn start', () => {
     expect(await billing.addCredits('u1', 10, 'fill')).toEqual({ kind: 'credited', balance: MAX_BALANCE, applied: false });
   });
 
+  it('the cap counts coins held by a generating turn, so a later refund never breaks the cap', async () => {
+    await billing.addCredits('u1', 1, 'seed');
+    await handle.pool.query(`UPDATE wallets SET balance = $1 WHERE user_id = 'u1'`, [MAX_BALANCE]);
+    await handle.pool.query(`UPDATE ledger_entries SET amount = $1 WHERE idempotency_key = 'seed'`, [MAX_BALANCE]);
+    const started = await start('u1', 'k1');
+    if (started.kind !== 'started') throw new Error('expected started');
+    expect(started.balance).toBe(MAX_BALANCE - PRICE);
+
+    // 잔액만 보면 10을 더 넣을 수 있지만, 생성 중인 턴의 10이 돌아올 수 있으니 거절한다
+    expect(await billing.addCredits('u1', PRICE, 'top-up')).toEqual({ kind: 'over_limit', balance: MAX_BALANCE - PRICE });
+    expect(await billing.refundTurn(started.turn.id, 'PROVIDER_FAILED', { owner: 'g1' })).toEqual({
+      refunded: true,
+      balance: MAX_BALANCE,
+    });
+  });
+
   it('keys belong to one user: two users with the same key each get their own turn and debit, and so do their charges', async () => {
     for (const u of ['u1', 'u2']) expect(await billing.addCredits(u, 50, 'same-key')).toEqual({ kind: 'credited', balance: 50, applied: true });
     const [a, b] = [await start('u1', 'k1'), await start('u2', 'k1')];

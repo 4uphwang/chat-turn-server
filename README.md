@@ -60,7 +60,7 @@ SSE 이벤트:
 | `INSUFFICIENT_BALANCE` | 잔액 < 가격 | 402 `{balance, price_per_turn}` |
 | `NOT_FOUND` | 없는 턴 | 404 |
 | `TURN_IN_PROGRESS` | 같은 대화에 진행 중인 턴 | 409 `{turn_id, balance}` |
-| `BALANCE_LIMIT` | 충전하면 잔액이 10억을 넘음(정수 넘침 방지) | 409 `{balance, max_balance}` |
+| `BALANCE_LIMIT` | 충전하면 잔액 + 생성 중인 턴이 쥔 금액이 10억을 넘음(정수 넘침 방지) | 409 `{balance, max_balance}` |
 | `PROVIDER_FAILED` | 공급사 실패(첫 글자 전은 1회 재시도 후) | SSE, 전액 환불 |
 | `PROVIDER_TIMEOUT` | 다음 글자 10초 무응답 | SSE, 전액 환불 |
 | `TURN_TIMEOUT` | 턴 전체 120초 초과 | SSE, 전액 환불 |
@@ -113,7 +113,7 @@ scripts/              migrate · sweep CLI
 | S3 완료 전 다운 | 본문과 완료가 한 UPDATE라 "본문만 있는 상태"가 없음. 커밋 전 다운 → 환불, 커밋 후 → 완료 유지 | `s3-crash-before-complete` |
 | S4 잔액 1회분 동시 2건 | 지갑 잠금으로 한 건만 통과(다른 대화 402, 같은 대화 409) | `s4-concurrent-low-balance` |
 | S5 동시 환불 | 조건부 UPDATE로 한쪽만, 환불 유니크가 최종 방어 | `s5-concurrent-refund` |
-| S6 재시작 후 멈춘 턴 | 정리 작업이 임대 만료 턴 환불 | `s6-stuck-after-restart` |
+| S6 재시작 후 멈춘 턴 | 정리 작업이 임대 만료 턴 환불. 서버 안에서 5초마다 자동, 100개씩 남지 않을 때까지 | `s6-stuck-after-restart`, `instrumentation`, `sweeper` |
 
 S4·S5는 `pg_stat_activity`에서 상대가 잠금을 기다리는 것을 확인해, 실제로 겹쳤음을 증명합니다.
 
@@ -126,13 +126,13 @@ S4·S5는 `pg_stat_activity`에서 상대가 잠금을 기다리는 것을 확�
 - `INTERNAL_ERROR` 추가(DB 끊김에도 스트림이 끝나게)
 - 가격은 DB(`pricing`)에 두고 관리자 API로 변경. 지갑 잠금 뒤에 읽고, 환불은 그 턴이 낸 `cost`로
 - 충전·정리 API는 테스트용이라 기본으로 열림(`TEST_APIS_OPEN=false`면 관리자 전용)
-- 잔액 상한 10억: 넘는 충전은 409 `BALANCE_LIMIT`. 잔액 컬럼(`integer`) 넘침이 500이 되지 않게
+- 잔액 상한 10억: 넘는 충전은 409 `BALANCE_LIMIT`. 잔액 컬럼(`integer`) 넘침이 500이 되지 않게. 생성 중인 턴의 금액도 세어, 그 턴의 환불이 상한에 막히지 않게
 - 추가 API: `pricing`, `admin/pricing`, `health`, `activity`, `refunded` 필드
 
 ## 6. 테스트
 
-- 152개. 모든 테스트 끝에 **원장 합계 = 잔액**과 턴·원장 짝을 검사합니다.
-- `src/server/**` 커버리지 100%(ignore 주석 0개). 커버리지는 실행 여부만 보므로, 핵심 주장은 코드를 일부러 망가뜨려 테스트가 실패하는지 따로 확인했습니다.
+- 171개. 모든 테스트 끝에 **원장 합계 = 잔액**과 턴·원장 짝(금액이 턴의 `cost`와 같은지까지)을 검사합니다.
+- `src/server/**`와 `src/instrumentation.ts` 커버리지 100%(ignore 주석 0개). 커버리지는 실행 여부만 보므로, 핵심 주장은 코드를 일부러 망가뜨려 테스트가 실패하는지 따로 확인했습니다.
 - 롤백: 테스트 DB 트리거로 시작·환불·충전·가격 변경의 마지막 쓰기에서 오류를 내, 앞서 쓴 것까지 모두 되돌아가는지 봅니다([`rollback.test.ts`](tests/integration/rollback.test.ts)).
 - 데드락 0건: 시작·환불 100쌍 동시, 정리 작업 2개 동시.
 
