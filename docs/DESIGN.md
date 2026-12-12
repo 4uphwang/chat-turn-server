@@ -1,6 +1,60 @@
 # 설계 메모
 
-## 1. 턴 상태 전이
+## 1. 표 구조 (ERD)
+
+```mermaid
+erDiagram
+  wallets ||--o{ turns : "user_id"
+  wallets ||--o{ ledger_entries : "user_id"
+  turns ||--o{ ledger_entries : "turn_id (debit 1, refund 0..1)"
+
+  wallets {
+    text user_id PK
+    int balance "0 이상 10억 이하"
+    timestamptz updated_at
+  }
+  turns {
+    uuid id PK
+    text user_id FK
+    text conversation_id
+    text idempotency_key "user_id와 함께 유일"
+    text status "generating, completed, refunded"
+    int cost "이 턴이 낸 금액, 환불도 이 값"
+    text body "완료면 필수"
+    text failure_reason "환불이면 필수"
+    text lease_owner
+    timestamptz lease_expires_at "진행 중이면 필수"
+    timestamptz created_at
+    timestamptz updated_at
+  }
+  ledger_entries {
+    uuid id PK
+    text user_id FK
+    int amount "debit만 음수"
+    text entry_type "credit, debit, refund"
+    uuid turn_id FK "credit은 없음"
+    text idempotency_key "credit만, user_id와 함께 유일"
+    timestamptz created_at
+  }
+  pricing {
+    bool id PK "한 줄뿐"
+    int price_per_turn "0보다 큼"
+    timestamptz updated_at
+  }
+  pricing_changes {
+    uuid id PK
+    int previous_price_per_turn
+    int price_per_turn
+    timestamptz changed_at
+  }
+```
+
+- 잔액은 `wallets.balance` 한 곳에만 있고, `ledger_entries`는 그 변화를 한 줄씩 쌓기만 합니다. 사용자별 원장 합계 = 잔액입니다.
+- 턴 하나에 원장 차감 줄은 정확히 하나, 환불 줄은 최대 하나입니다(부분 유니크 `ledger_debit_turn_uq`, `ledger_refund_turn_uq`).
+- 한 대화에 `generating` 턴은 하나입니다(부분 유니크 `turns_one_generating_per_conversation_uq`).
+- `pricing`은 지금 가격 한 줄, `pricing_changes`는 바뀐 기록입니다. 진행 중인 턴은 가격이 바뀌어도 자기 `cost`로 환불됩니다.
+
+## 2. 턴 상태 전이
 
 ```mermaid
 stateDiagram-v2
@@ -20,7 +74,7 @@ stateDiagram-v2
 - 끝 상태로 가는 길은 `WHERE status = 'generating'` 조건부 UPDATE뿐이라, 한 턴은 한 번만 끝납니다.
 - DB 제약: 완료면 본문(`turns_completed_has_body`), 환불이면 사유(`turns_refunded_has_reason`), 진행 중이면 임대(`turns_generating_has_lease`)가 있습니다. 잔액은 0 이상 10억 이하입니다(`wallets_balance_non_negative`, `wallets_balance_cap`).
 
-## 2. 어느 단계에서 실패해도 잔액과 원장이 맞는 이유
+## 3. 어느 단계에서 실패해도 잔액과 원장이 맞는 이유
 
 잔액이 바뀌는 곳은 세 트랜잭션뿐이고, 셋 다 **잔액 변경과 원장 한 줄을 같은 트랜잭션**에서 씁니다. 그래서 원장 합계는 언제나 잔액과 같습니다.
 
@@ -34,7 +88,7 @@ stateDiagram-v2
 
 각 트랜잭션의 마지막 쓰기를 실패시켜 롤백되는지 테스트로 확인합니다(`rollback.test.ts`). DB 끊김 같은 예상 못 한 오류도 같은 길을 탑니다. 스트림은 `INTERNAL_ERROR`로 닫고, 남은 턴은 정리 작업이 환불합니다.
 
-## 3. 동시성
+## 4. 동시성
 
 격리 수준은 READ COMMITTED입니다. 돈은 아래 세 장치가 지킵니다.
 
@@ -48,7 +102,7 @@ stateDiagram-v2
 
 충전도 지갑을 잠근 뒤 상한을 봅니다. 상한에는 생성 중인 턴이 쥔 금액을 더해 셉니다. 그 턴이 환불되면 돌아올 돈이라, 빼고 세면 환불이 상한 제약에 막혀 턴이 끝나지 않기 때문입니다.
 
-## 4. 멈춘 턴과 오판
+## 5. 멈춘 턴과 오판
 
 「멈췄다」 = `status = 'generating' AND lease_expires_at < now()`입니다. 생성기는 5초마다 임대를 15초 뒤로 늘리고, 시각은 DB `now()`만 씁니다.
 
@@ -61,7 +115,7 @@ stateDiagram-v2
 
 임대가 끝없이 연장되는 아주 느린 답은 턴 전체 상한 120초에서 `TURN_TIMEOUT`으로 환불합니다.
 
-## 5. 시작 SQL
+## 6. 시작 SQL
 
 순서가 중요합니다. 같은 키를 잔액보다 먼저 봐서, 마지막 코인으로 시작한 턴을 다시 보내도 402가 아니라 기존 턴을 받습니다.
 

@@ -1,4 +1,4 @@
-// 돈이 움직이는 트랜잭션이 중간에 실패하면 앞서 쓴 것까지 모두 되돌아가는지 본다 (C5, 설계 메모 2장).
+// 돈이 움직이는 트랜잭션이 중간에 실패하면 앞서 쓴 것까지 모두 되돌아가는지 본다 (C5, 설계 메모 3장).
 // 운영 코드를 건드리지 않으려고, 테스트 DB에 트리거를 잠깐 걸어 마지막 쓰기에서 진짜 DB 오류를 낸다.
 import { afterEach, describe, expect, it } from 'vitest';
 import { BillingRepo } from '@/server/repo/billing-repo';

@@ -84,7 +84,7 @@ src/instrumentation.ts  서버 안 주기 정리(5초)
 scripts/              migrate · sweep CLI
 ```
 
-- 표: `wallets` · `turns` · `ledger_entries` · `pricing` · `pricing_changes`
+- 표: `wallets` · `turns` · `ledger_entries` · `pricing` · `pricing_changes` ([ERD](docs/DESIGN.md#1-표-구조-erd))
 - 돈·턴 쿼리는 쿼리 빌더 대신 SQL 문장을 그대로 썼습니다(`sql` 템플릿). `FOR UPDATE`, 조건부 UPDATE, 부분 유니크의 `ON CONFLICT … WHERE`가 코드에 그대로 보여야 설계 메모와 대조하기 쉽고, 빌더로 옮기며 실제 SQL이 달라질 일도 없기 때문입니다. 표 정의·마이그레이션·트랜잭션 관리는 Drizzle이 맡습니다.
 - 끝 상태(완료·환불)로 가는 길은 `WHERE status='generating'` 조건부 UPDATE 하나뿐입니다.
 - 오래 사는 Node 프로세스(`next start`)를 전제로 합니다. 생성이 응답과 분리돼 연결이 끊겨도 계속 돌기 때문에 서버리스 환경은 대상이 아닙니다.
@@ -117,7 +117,7 @@ scripts/              migrate · sweep CLI
 
 **D5. 동시성**
 - 선택: 지갑 행 잠금 + 유니크 인덱스 + 조건부 UPDATE (READ COMMITTED)
-- 이유: 돈과 기록이 같은 Postgres에 있어서 이것으로 충분합니다. 격리 수준이 아니라 이 세 장치가 돈을 지키는 원리는 [설계 메모 3장](docs/DESIGN.md#3-동시성)에 있습니다.
+- 이유: 돈과 기록이 같은 Postgres에 있어서 이것으로 충분합니다. 격리 수준이 아니라 이 세 장치가 돈을 지키는 원리는 [설계 메모 4장](docs/DESIGN.md#4-동시성)에 있습니다.
 - 버린 것: SERIALIZABLE(재시도 루프 필요), Redis 락(돈과 한 트랜잭션 불가), 낙관적 잠금(경합이 잦음)
 
 **과제 밖 규칙: 같은 대화의 진행 중 턴은 하나**
