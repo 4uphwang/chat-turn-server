@@ -60,4 +60,13 @@ describe('StreamHub', () => {
     await new Promise((r) => setTimeout(r, 40));
     expect(hub.subscribe('t2', () => {})).toBeNull();
   });
+
+  it('forget tells live subscribers the stream is gone (a dead process drops its connections)', () => {
+    const hub = new StreamHub();
+    hub.open('t1');
+    let gone = 0;
+    hub.subscribe('t1', () => {}, () => (gone += 1));
+    hub.forget('t1');
+    expect(gone).toBe(1);
+  });
 });

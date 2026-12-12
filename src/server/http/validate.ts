@@ -1,0 +1,67 @@
+// 입력 규칙 (PLAN 5장). 어기면 400 VALIDATION_FAILED, 돈은 움직이지 않는다.
+import type { ProviderBehavior } from '@/shared/api-types';
+import type { StartTurnInput } from '../services/turn-service';
+
+export const MAX_ID_LENGTH = 200;
+export const MAX_MESSAGE_LENGTH = 4000;
+/** 잔액이 integer라 큰 충전을 여러 번 넣으면 넘친다. 500 대신 400으로 막는다. */
+export const MAX_CREDIT_AMOUNT = 1_000_000;
+
+export type Parsed<T> = { ok: true; value: T } | { ok: false; error: string };
+
+const isRecord = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v);
+
+export function isValidId(v: unknown): v is string {
+  return typeof v === 'string' && v.length > 0 && v.length <= MAX_ID_LENGTH;
+}
+
+const isCount = (v: unknown) => v === undefined || (Number.isInteger(v) && (v as number) >= 0);
+
+function parseBehavior(v: unknown): ProviderBehavior | null {
+  if (v === undefined) return { type: 'ok' };
+  if (!isRecord(v)) return null;
+  switch (v.type) {
+    case 'ok':
+    case 'hang':
+    case 'slow':
+      return { type: v.type };
+    case 'fail-before-first-token':
+      return isCount(v.fail_times) ? { type: v.type, fail_times: v.fail_times as number | undefined } : null;
+    case 'disconnect-after-n':
+      return isCount(v.n) ? { type: v.type, n: v.n as number | undefined } : null;
+    default:
+      return null;
+  }
+}
+
+export function parseStartTurn(body: unknown): Parsed<StartTurnInput> {
+  if (!isRecord(body)) return { ok: false, error: 'body must be a JSON object' };
+  const { user_id, conversation_id, message, idempotency_key } = body;
+  if (!isValidId(user_id)) return { ok: false, error: `user_id must be 1~${MAX_ID_LENGTH} characters` };
+  if (!isValidId(conversation_id)) return { ok: false, error: `conversation_id must be 1~${MAX_ID_LENGTH} characters` };
+  if (!isValidId(idempotency_key)) return { ok: false, error: `idempotency_key must be 1~${MAX_ID_LENGTH} characters` };
+  if (typeof message !== 'string' || message.length === 0 || message.length > MAX_MESSAGE_LENGTH) {
+    return { ok: false, error: `message must be 1~${MAX_MESSAGE_LENGTH} characters` };
+  }
+  const behavior = parseBehavior(body.provider_behavior);
+  if (!behavior) return { ok: false, error: 'provider_behavior is not one of the five fake provider behaviors' };
+  return {
+    ok: true,
+    value: { userId: user_id, conversationId: conversation_id, message, idempotencyKey: idempotency_key, behavior },
+  };
+}
+
+export function parseCredits(body: unknown): Parsed<{ amount: number; idempotencyKey: string }> {
+  if (!isRecord(body)) return { ok: false, error: 'body must be a JSON object' };
+  const { amount, idempotency_key } = body;
+  if (!Number.isInteger(amount) || (amount as number) < 1 || (amount as number) > MAX_CREDIT_AMOUNT) {
+    return { ok: false, error: `amount must be an integer between 1 and ${MAX_CREDIT_AMOUNT}` };
+  }
+  if (!isValidId(idempotency_key)) return { ok: false, error: `idempotency_key must be 1~${MAX_ID_LENGTH} characters` };
+  return { ok: true, value: { amount: amount as number, idempotencyKey: idempotency_key } };
+}
+
+/** 본문이 JSON이 아니면 undefined (→ 400) */
+export async function readJson(request: Request): Promise<unknown> {
+  return request.json().catch(() => undefined);
+}

@@ -1,0 +1,90 @@
+import { afterAll, afterEach, beforeEach } from 'vitest';
+import type { AiProvider } from '@/server/ai-provider/ai-provider';
+import { createFakeAiProvider } from '@/server/ai-provider/fake-ai-provider';
+import { testConfig, type AppConfig } from '@/server/config';
+import { createContainer, setContainer, type Container } from '@/server/container';
+import { createDb } from '@/server/db/client';
+import type { BillingHooks } from '@/server/repo/billing-repo';
+import type { ProviderBehavior } from '@/shared/api-types';
+import * as turnRoute from '@/app/api/turns/route';
+import * as turnByIdRoute from '@/app/api/turns/[turnId]/route';
+import * as balanceRoute from '@/app/api/users/[userId]/balance/route';
+import * as creditsRoute from '@/app/api/users/[userId]/credits/route';
+import { assertLedgerMatchesBalance, resetDb } from './db';
+
+const BASE = 'http://test.local';
+
+/** 공급사 호출 횟수를 세는 providerFor (D2 재시도 확인용) */
+export function countingProvider(config: AppConfig = testConfig) {
+  const calls = { providers: 0, streams: 0 };
+  const providerFor = (b: ProviderBehavior): AiProvider => {
+    calls.providers += 1;
+    const p = createFakeAiProvider(b, { charDelayMs: config.providerCharDelayMs });
+    return {
+      stream(m, s) {
+        calls.streams += 1;
+        return p.stream(m, s);
+      },
+    };
+  };
+  return { calls, providerFor };
+}
+
+/**
+ * 시나리오 테스트용 앱. 라우트 핸들러를 Request로 직접 부른다.
+ * 각 테스트 앞: 표 비우기 + 새 컨테이너. 뒤: 생성기 끝까지 기다림 → 원장·상태 불변식 검사.
+ */
+export function useTestApp(
+  o: { config?: Partial<AppConfig>; billingHooks?: BillingHooks; providerFor?: (b: ProviderBehavior) => AiProvider } = {},
+) {
+  const url = process.env.DATABASE_URL!;
+  const admin = createDb(url);
+  let container: Container;
+
+  beforeEach(async () => {
+    await resetDb(admin);
+    container = createContainer({
+      databaseUrl: url,
+      config: { ...testConfig, ...o.config },
+      billingHooks: o.billingHooks,
+      providerFor: o.providerFor,
+    });
+    setContainer(container);
+  });
+  afterEach(async () => {
+    await container.generator.drain();
+    await assertLedgerMatchesBalance(admin);
+    await container.close();
+    setContainer(null);
+  });
+  afterAll(() => admin.pool.end());
+
+  const json = (body: unknown) => ({
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: typeof body === 'string' ? body : JSON.stringify(body),
+  });
+
+  return {
+    container: () => container,
+    pool: admin.pool,
+    postTurn: (body: unknown, signal?: AbortSignal) =>
+      turnRoute.POST(new Request(`${BASE}/api/turns`, { ...json(body), signal })),
+    getTurn: (turnId: string) =>
+      turnByIdRoute.GET(new Request(`${BASE}/api/turns/${turnId}`), { params: Promise.resolve({ turnId }) }),
+    getBalance: (userId: string) =>
+      balanceRoute.GET(new Request(`${BASE}/api/users/${userId}/balance`), { params: Promise.resolve({ userId }) }),
+    postCredits: (userId: string, body: unknown) =>
+      creditsRoute.POST(new Request(`${BASE}/api/users/${userId}/credits`, json(body)), {
+        params: Promise.resolve({ userId }),
+      }),
+  };
+}
+
+export const turnBody = (key: string, behavior: ProviderBehavior = { type: 'ok' }, userId = 'u1') => ({
+  user_id: userId,
+  conversation_id: 'c1',
+  message: '안녕?',
+  idempotency_key: key,
+  provider_behavior: behavior,
+});

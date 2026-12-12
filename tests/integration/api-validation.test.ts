@@ -1,0 +1,78 @@
+// 잘못된 입력은 400으로 막고 돈은 움직이지 않는다. 모르는 턴은 404. (Review Focus 1, 2, 5)
+import { describe, expect, it } from 'vitest';
+import { turnBody, useTestApp } from '../helpers/app';
+import { readSse } from '../helpers/sse';
+
+describe('API validation and edges', () => {
+  const app = useTestApp();
+  const count = async (sql: string) => Number((await app.pool.query(sql)).rows[0].n);
+
+  it.each([
+    ['zero', { amount: 0, idempotency_key: 'c1' }],
+    ['negative', { amount: -5, idempotency_key: 'c1' }],
+    ['fraction', { amount: 1.5, idempotency_key: 'c1' }],
+    ['string', { amount: '10', idempotency_key: 'c1' }],
+    ['too large', { amount: 1_000_001, idempotency_key: 'c1' }],
+    ['missing key', { amount: 10 }],
+  ])('credits with %s amount → 400 and no money moves', async (_name, body) => {
+    const res = await app.postCredits('u1', body);
+    expect(res.status).toBe(400);
+    expect(await res.json()).toMatchObject({ code: 'VALIDATION_FAILED' });
+    expect(await count(`SELECT count(*) n FROM wallets`)).toBe(0);
+    expect(await count(`SELECT count(*) n FROM ledger_entries`)).toBe(0);
+  });
+
+  it('credits: the maximum amount is accepted and the same key is applied once', async () => {
+    expect(await (await app.postCredits('u1', { amount: 1_000_000, idempotency_key: 'c1' })).json()).toEqual({
+      balance: 1_000_000, applied: true,
+    });
+    expect(await (await app.postCredits('u1', { amount: 1_000_000, idempotency_key: 'c1' })).json()).toEqual({
+      balance: 1_000_000, applied: false,
+    });
+  });
+
+  it.each([
+    ['empty message', { ...turnBody('k1'), message: '' }],
+    ['message too long', { ...turnBody('k1'), message: 'a'.repeat(4001) }],
+    ['missing user_id', { ...turnBody('k1'), user_id: undefined }],
+    ['unknown provider behavior', { ...turnBody('k1'), provider_behavior: { type: 'nope' } }],
+    ['not JSON', '{oops'],
+  ])('turns with %s → 400 and no money moves', async (_name, body) => {
+    await app.postCredits('u1', { amount: 50, idempotency_key: 'c1' });
+    const res = await app.postTurn(body);
+    expect(res.status).toBe(400);
+    expect(await res.json()).toMatchObject({ code: 'VALIDATION_FAILED' });
+    expect(await count(`SELECT count(*) n FROM turns`)).toBe(0);
+  });
+
+  it('a user who never charged gets 402, no wallet is created, and the balance reads 0', async () => {
+    const res = await app.postTurn(turnBody('k1', { type: 'ok' }, 'nobody'));
+    expect(res.status).toBe(402);
+    expect(await res.json()).toMatchObject({ code: 'INSUFFICIENT_BALANCE', balance: 0 });
+    expect(await count(`SELECT count(*) n FROM wallets`)).toBe(0);
+    expect(await (await app.getBalance('nobody')).json()).toEqual({ user_id: 'nobody', balance: 0 });
+  });
+
+  it('GET a turn: non-uuid and unknown ids are 404, a finished turn shows its body', async () => {
+    expect((await app.getTurn('not-a-uuid')).status).toBe(404);
+    const unknown = await app.getTurn('00000000-0000-0000-0000-000000000000');
+    expect(unknown.status).toBe(404);
+    expect(await unknown.json()).toMatchObject({ code: 'NOT_FOUND' });
+
+    await app.postCredits('u1', { amount: 50, idempotency_key: 'c1' });
+    const events = await readSse(await app.postTurn(turnBody('k1')));
+    const turnId = events[0].event === 'turn' ? events[0].data.turn_id : '';
+    const view = await (await app.getTurn(turnId)).json();
+    expect(view).toMatchObject({ turn_id: turnId, status: 'completed', cost: 10, failure_reason: null, refunded: false });
+    expect(typeof view.body).toBe('string');
+  });
+
+  it('SSE responses carry headers that keep proxies from buffering', async () => {
+    await app.postCredits('u1', { amount: 50, idempotency_key: 'c1' });
+    const res = await app.postTurn(turnBody('k1'));
+    expect(res.headers.get('content-type')).toBe('text/event-stream; charset=utf-8');
+    expect(res.headers.get('cache-control')).toBe('no-cache, no-transform');
+    expect(res.headers.get('x-accel-buffering')).toBe('no');
+    await readSse(res);
+  });
+});

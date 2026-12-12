@@ -6,7 +6,8 @@ type Listener = (event: SseEvent) => void;
 interface Entry {
   textSoFar: string;
   final: SseEvent | null;
-  listeners: Set<Listener>;
+  /** 구독자 → 허브에서 사라질 때 부를 함수 */
+  listeners: Map<Listener, () => void>;
   expiry?: ReturnType<typeof setTimeout>;
 }
 
@@ -25,7 +26,7 @@ export class StreamHub {
   constructor(private readonly retainMs = 5_000) {}
 
   open(turnId: string): void {
-    this.entries.set(turnId, { textSoFar: '', final: null, listeners: new Set() });
+    this.entries.set(turnId, { textSoFar: '', final: null, listeners: new Map() });
   }
 
   publish(turnId: string, event: SseEvent): void {
@@ -37,7 +38,7 @@ export class StreamHub {
       entry.expiry = setTimeout(() => this.forget(turnId), this.retainMs);
       entry.expiry.unref?.();
     }
-    for (const listener of entry.listeners) {
+    for (const listener of entry.listeners.keys()) {
       try {
         listener(event);
       } catch {
@@ -46,10 +47,11 @@ export class StreamHub {
     }
   }
 
-  subscribe(turnId: string, listener: Listener): Subscription | null {
+  /** @param onGone 턴이 허브에서 사라질 때(다운 흉내 포함) 불린다. 죽은 프로세스는 연결도 끊기 때문이다. */
+  subscribe(turnId: string, listener: Listener, onGone: () => void = () => {}): Subscription | null {
     const entry = this.entries.get(turnId);
     if (!entry) return null;
-    entry.listeners.add(listener);
+    entry.listeners.set(listener, onGone);
     return {
       textSoFar: entry.textSoFar,
       final: entry.final,
@@ -59,7 +61,9 @@ export class StreamHub {
 
   forget(turnId: string): void {
     const entry = this.entries.get(turnId);
-    if (entry?.expiry) clearTimeout(entry.expiry);
+    if (!entry) return;
+    if (entry.expiry) clearTimeout(entry.expiry);
     this.entries.delete(turnId);
+    for (const onGone of entry.listeners.values()) onGone();
   }
 }
