@@ -10,6 +10,7 @@ import { TurnGenerator } from './generation/turn-generator';
 import { BillingRepo, type BillingHooks } from './repo/billing-repo';
 import { TurnRepo } from './repo/turn-repo';
 import { CreditService } from './services/credit-service';
+import { sweepStaleTurns } from './services/stale-turn-sweeper';
 import { TurnService } from './services/turn-service';
 
 export interface Container {
@@ -49,7 +50,7 @@ export function createContainer(o: {
     generator,
     turnService: new TurnService({ billing, turns, hub, generator, config: o.config }),
     creditService: new CreditService({ billing, turns }),
-    sweep: async () => 0,
+    sweep: () => sweepStaleTurns({ billing, turns }),
     close: async () => {
       await generator.drain();
       await db.pool.end();

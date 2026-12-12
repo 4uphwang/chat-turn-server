@@ -10,6 +10,7 @@ import * as turnRoute from '@/app/api/turns/route';
 import * as turnByIdRoute from '@/app/api/turns/[turnId]/route';
 import * as balanceRoute from '@/app/api/users/[userId]/balance/route';
 import * as creditsRoute from '@/app/api/users/[userId]/credits/route';
+import * as sweepRoute from '@/app/api/maintenance/sweep/route';
 import { assertLedgerMatchesBalance, resetDb } from './db';
 
 const BASE = 'http://test.local';
@@ -40,9 +41,7 @@ export function useTestApp(
   const url = process.env.DATABASE_URL!;
   const admin = createDb(url);
   let container: Container;
-
-  beforeEach(async () => {
-    await resetDb(admin);
+  const boot = () => {
     container = createContainer({
       databaseUrl: url,
       config: { ...testConfig, ...o.config },
@@ -50,6 +49,11 @@ export function useTestApp(
       providerFor: o.providerFor,
     });
     setContainer(container);
+  };
+
+  beforeEach(async () => {
+    await resetDb(admin);
+    boot();
   });
   afterEach(async () => {
     await container.generator.drain();
@@ -68,6 +72,12 @@ export function useTestApp(
   return {
     container: () => container,
     pool: admin.pool,
+    /** 서버 재시작 흉내: 옛 컨테이너(메모리의 허브·생성기)를 버리고 새로 만든다. DB는 그대로. */
+    restart: async () => {
+      await container.close();
+      boot();
+    },
+    postSweep: () => sweepRoute.POST(),
     postTurn: (body: unknown, signal?: AbortSignal) =>
       turnRoute.POST(new Request(`${BASE}/api/turns`, { ...json(body), signal })),
     getTurn: (turnId: string) =>
