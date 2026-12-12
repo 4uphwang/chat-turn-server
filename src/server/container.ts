@@ -23,7 +23,7 @@ export interface Container {
   pricing: PricingRepo;
   /** 관리자 API 토큰. undefined면 관리자 API는 닫혀 있다 */
   adminToken: string | undefined;
-  /** 충전·정리 작업 API를 토큰 없이 연다(TEST_APIS_OPEN=true, 데모·채점용). 기본은 닫힘 */
+  /** 충전·정리 작업 API를 토큰 없이 연다. 과제가 정한 테스트용이라 기본은 열림, TEST_APIS_OPEN=false면 관리자만 */
   testApisOpen: boolean;
   hub: StreamHub;
   generator: TurnGenerator;
@@ -85,8 +85,8 @@ export function getContainer(): Container {
     if (!databaseUrl) throw new Error('DATABASE_URL is required');
     // 빈 문자열도 "설정 안 함"으로 본다
     const adminToken = process.env.ADMIN_TOKEN || undefined;
-    // 정확히 'true'일 때만 연다. 오타나 빈 값은 닫힘으로 남는다.
-    const testApisOpen = process.env.TEST_APIS_OPEN === 'true';
+    // 테스트용 API라 기본으로 연다. 운영에서는 TEST_APIS_OPEN=false로 닫는다.
+    const testApisOpen = process.env.TEST_APIS_OPEN !== 'false';
     globalStore[KEY] = createContainer({ databaseUrl, config: productionConfig, adminToken, testApisOpen });
   }
   return globalStore[KEY];

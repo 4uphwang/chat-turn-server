@@ -250,9 +250,9 @@ export default function DemoPage() {
     setNotice('연결을 끊었어요. 서버는 답을 끝까지 만들어요. 같은 키로 다시 보내면 이어서 받아요. 새로 보내면 대기열에서 기다렸다가 서버의 앞 답이 끝나면 나가요.');
   }
 
-  // 충전·정리 작업은 관리자 API. 서버가 TEST_APIS_OPEN=true면 토큰 없이도 되고, 아니면 위 관리자 토큰을 함께 보낸다.
+  // 충전·정리 작업은 기본으로 열려 있다. 서버가 TEST_APIS_OPEN=false로 닫았으면 위 관리자 토큰을 함께 보낸다.
   const adminHeaders = (): Record<string, string> => (adminToken ? { authorization: `Bearer ${adminToken}` } : {});
-  const LOCKED = '관리자 전용이에요. 위 "관리자 토큰"에 서버의 ADMIN_TOKEN을 넣으세요(데모용 compose는 토큰 없이 열려 있어요).';
+  const LOCKED = '이 서버는 충전·정리를 관리자 전용으로 닫아 두었어요(TEST_APIS_OPEN=false). 위 "관리자 토큰"에 서버의 ADMIN_TOKEN을 넣으세요.';
 
   async function charge() {
     try {

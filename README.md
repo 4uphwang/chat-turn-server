@@ -18,14 +18,14 @@ docker compose run --rm --build test   # 전체 테스트 (테스트 전용 DB c
 ```bash
 docker compose up -d db && npm ci
 DATABASE_URL=postgres://chat:chat@localhost:54329/chat npm run db:migrate
-TEST_APIS_OPEN=true DATABASE_URL=postgres://chat:chat@localhost:54329/chat npm run dev
+DATABASE_URL=postgres://chat:chat@localhost:54329/chat npm run dev
 npm run test:cov                       # 테스트 + 커버리지 100% 관문
 ```
 
 | 환경 변수 | 뜻 |
 |---|---|
 | `ADMIN_TOKEN` | 관리자 API 토큰(16자 이상). 없으면 가격 변경 불가 |
-| `TEST_APIS_OPEN` | `true`면 충전·정리 API를 토큰 없이 엽니다. compose 기본값 `true`(채점용), 운영에서는 뺍니다 |
+| `TEST_APIS_OPEN` | 기본 `true`. 충전·정리 API는 과제가 정한 테스트용이라 토큰 없이 열어 두었습니다. `false`면 관리자 토큰이 필요합니다 |
 | `DB_PORT`, `APP_PORT` | 포트 변경 |
 
 ### API
@@ -35,8 +35,8 @@ npm run test:cov                       # 테스트 + 커버리지 100% 관문
 | A1 | `POST /api/turns` | `{user_id, conversation_id, message, idempotency_key, provider_behavior?}` | SSE |
 | A2 | `GET /api/turns/{id}` | | `{turn_id, status, cost, body, failure_reason, refunded}` |
 | A3 | `GET /api/users/{id}/balance` | | `{user_id, balance}` |
-| A4 | `POST /api/users/{id}/credits` | `{amount, idempotency_key}` | `{balance, applied}` · 관리자 전용 |
-| A5 | `POST /api/maintenance/sweep` | | `{swept}` · 관리자 전용 |
+| A4 | `POST /api/users/{id}/credits` | `{amount, idempotency_key}` | `{balance, applied}` |
+| A5 | `POST /api/maintenance/sweep` | | `{swept}` |
 | | `GET /api/pricing` | | `{price_per_turn, updated_at}` |
 | | `PUT /api/admin/pricing` | `Authorization: Bearer <ADMIN_TOKEN>`, `{price_per_turn}` | `{price_per_turn, updated_at}` |
 | | `GET /api/health` | | `{status: "ok"}`, DB 불가면 500 |
@@ -124,12 +124,12 @@ S4·S5는 `pg_stat_activity`에서 상대가 잠금을 기다리는 것을 확�
 - 같은 키면 내용이 달라도 기존 턴을 돌려줌(키가 요청의 정체성)
 - `INTERNAL_ERROR` 추가(DB 끊김에도 스트림이 끝나게)
 - 가격은 DB(`pricing`)에 두고 관리자 API로 변경. 지갑 잠금 뒤에 읽고, 환불은 그 턴이 낸 `cost`로
-- 충전·정리 API는 관리자 전용(`TEST_APIS_OPEN=true`면 열림)
+- 충전·정리 API는 테스트용이라 기본으로 열림(`TEST_APIS_OPEN=false`면 관리자 전용)
 - 추가 API: `pricing`, `admin/pricing`, `health`, `activity`, `refunded` 필드
 
 ## 6. 테스트
 
-- 145개. 모든 테스트 끝에 **원장 합계 = 잔액**과 턴·원장 짝을 검사합니다.
+- 143개. 모든 테스트 끝에 **원장 합계 = 잔액**과 턴·원장 짝을 검사합니다.
 - `src/server/**` 커버리지 100%(ignore 주석 0개).
 - 데드락 0건: 시작·환불 100쌍 동시, 정리 작업 2개 동시.
 

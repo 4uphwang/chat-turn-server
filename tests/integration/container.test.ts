@@ -29,14 +29,12 @@ describe('getContainer', () => {
     expect(() => getContainer()).toThrow('DATABASE_URL is required');
   });
 
-  // 운영에서 충전·정리 API를 막는 길은 이 환경 변수 읽기뿐이다. 오타나 다른 표기로 열리면 안 된다.
+  // 충전·정리 API는 과제가 정한 테스트용이라 기본으로 열려 있다. 운영에서 닫는 길은 정확히 'false'뿐이다.
   it.each([
-    [undefined, false],
-    ['', false],
-    ['TRUE', false],
-    ['1', false],
-    ['yes', false],
+    [undefined, true],
+    ['', true],
     ['true', true],
+    ['false', false],
   ])('TEST_APIS_OPEN=%s opens the test APIs: %s', (value, open) => {
     setContainer(null);
     if (value === undefined) delete process.env.TEST_APIS_OPEN;

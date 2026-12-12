@@ -1,5 +1,5 @@
 // A4 POST /api/users/{userId}/credits: 테스트용 충전. 같은 idempotency_key는 한 번만 반영된다.
-// 아무나 코인을 넣지 못하게 관리자 토큰이 있어야 하고, TEST_APIS_OPEN=true면 토큰 없이 열린다.
+// 테스트용이라 기본으로 열려 있고, TEST_APIS_OPEN=false면 관리자 토큰이 있어야 한다.
 import { getContainer } from '@/server/container';
 import { canUseTestApi } from '@/server/http/admin-auth';
 import { jsonError, withJsonErrors } from '@/server/http/sse-writer';

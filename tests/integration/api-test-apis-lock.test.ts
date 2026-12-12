@@ -1,10 +1,10 @@
-// 충전(A4)과 정리 작업 실행(A5)은 운영에서 관리자만 쓴다. TEST_APIS_OPEN이 켜진 데모·채점 환경에서만 토큰 없이 열린다.
+// 충전(A4)과 정리 작업 실행(A5)은 과제가 정한 테스트용이라 기본으로 열려 있다. 운영에서 TEST_APIS_OPEN=false로 닫으면 관리자만 쓴다.
 import { describe, expect, it } from 'vitest';
 import { useTestApp } from '../helpers/app';
 
 const TOKEN = 'test-admin-token-0123456789';
 
-describe('charge and sweep APIs when test APIs are closed (the default)', () => {
+describe('charge and sweep APIs when closed (TEST_APIS_OPEN=false, production)', () => {
   const app = useTestApp({ adminToken: TOKEN, testApisOpen: false });
 
   it('refuses a charge without the admin token and moves no money', async () => {
@@ -31,7 +31,7 @@ describe('charge and sweep APIs when test APIs are closed (the default)', () => 
   });
 });
 
-describe('charge and sweep APIs when test APIs are open (docker compose demo)', () => {
+describe('charge and sweep APIs when open (the default)', () => {
   const app = useTestApp({ adminToken: undefined, testApisOpen: true });
 
   it('accepts both without any token', async () => {
