@@ -11,6 +11,14 @@ export const LEDGER_MISMATCH_SQL = `
     USING (user_id)
   WHERE COALESCE(w.balance, 0) <> COALESCE(l.total, 0)`;
 
+/** 차감 없는 턴, 또는 환불 상태와 환불 줄이 안 맞는 턴 (18.3). 0행이어야 한다. */
+export const TURN_INVARIANT_SQL = `
+  SELECT t.id FROM turns t
+  LEFT JOIN ledger_entries d ON d.turn_id = t.id AND d.entry_type = 'debit'
+  LEFT JOIN ledger_entries r ON r.turn_id = t.id AND r.entry_type = 'refund'
+  WHERE d.id IS NULL
+     OR (t.status = 'refunded') <> (r.id IS NOT NULL)`;
+
 export async function resetDb(handle: DbHandle): Promise<void> {
   await handle.pool.query('TRUNCATE ledger_entries, turns, wallets');
 }
@@ -20,11 +28,15 @@ export async function assertLedgerMatchesBalance(handle: DbHandle): Promise<void
   if (rows.length > 0) {
     throw new Error(`C5 위반: 원장 합계 ≠ 잔액 ${JSON.stringify(rows)}`);
   }
+  const bad = await handle.pool.query(TURN_INVARIANT_SQL);
+  if (bad.rows.length > 0) {
+    throw new Error(`상태 불변식 위반: ${JSON.stringify(bad.rows)}`);
+  }
 }
 
 /**
  * DB를 쓰는 테스트 파일에서 부른다.
- * 각 테스트 앞: 표를 비운다. 각 테스트 뒤: 원장 합계 = 잔액을 검사한다(C5).
+ * 각 테스트 앞: 표를 비운다. 각 테스트 뒤: 원장 합계 = 잔액(C5)과 턴 상태 불변식을 검사한다.
  */
 export function useTestDb(): DbHandle {
   const url = process.env.DATABASE_URL;

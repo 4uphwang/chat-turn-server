@@ -1,0 +1,84 @@
+// 턴과 잔액 읽기. 돈을 움직이지 않는 조회만 있다.
+import { sql } from 'drizzle-orm';
+import type { ErrorCode } from '@/shared/error-codes';
+import type { TurnStatus } from '@/shared/turn-status';
+import type { DbHandle } from '../db/client';
+
+export interface TurnRecord {
+  id: string;
+  userId: string;
+  conversationId: string;
+  status: TurnStatus;
+  cost: number;
+  body: string | null;
+  failureReason: ErrorCode | null;
+}
+
+export interface TurnRow {
+  id: string;
+  user_id: string;
+  conversation_id: string;
+  status: TurnStatus;
+  cost: number;
+  body: string | null;
+  failure_reason: ErrorCode | null;
+  [column: string]: unknown;
+}
+
+export const TURN_COLUMNS = sql.raw('id, user_id, conversation_id, status, cost, body, failure_reason');
+
+export function toTurnRecord(row: TurnRow): TurnRecord {
+  return {
+    id: row.id,
+    userId: row.user_id,
+    conversationId: row.conversation_id,
+    status: row.status,
+    cost: row.cost,
+    body: row.body,
+    failureReason: row.failure_reason,
+  };
+}
+
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+export function isUuid(value: string): boolean {
+  return UUID_RE.test(value);
+}
+
+export class TurnRepo {
+  constructor(private readonly handle: DbHandle) {}
+
+  /** uuid가 아니면 DB에 묻지 않는다(파싱 에러가 500으로 새지 않게). */
+  async getTurn(id: string): Promise<TurnRecord | null> {
+    if (!isUuid(id)) return null;
+    const { rows } = await this.handle.db.execute<TurnRow>(
+      sql`SELECT ${TURN_COLUMNS} FROM turns WHERE id = ${id}`,
+    );
+    return rows[0] ? toTurnRecord(rows[0]) : null;
+  }
+
+  async findTurnByKey(userId: string, idempotencyKey: string): Promise<TurnRecord | null> {
+    const { rows } = await this.handle.db.execute<TurnRow>(
+      sql`SELECT ${TURN_COLUMNS} FROM turns WHERE user_id = ${userId} AND idempotency_key = ${idempotencyKey}`,
+    );
+    return rows[0] ? toTurnRecord(rows[0]) : null;
+  }
+
+  /** 지갑이 없으면 0 */
+  async getBalance(userId: string): Promise<number> {
+    const { rows } = await this.handle.db.execute<{ balance: number }>(
+      sql`SELECT balance FROM wallets WHERE user_id = ${userId}`,
+    );
+    return rows[0]?.balance ?? 0;
+  }
+
+  /** 정리 작업 후보. 잠금 없이 고르고, 실제 판단은 refundTurn의 조건부 UPDATE가 한다 (D4). */
+  async findStaleTurnIds(limit = 100): Promise<string[]> {
+    const { rows } = await this.handle.db.execute<{ id: string }>(
+      sql`SELECT id FROM turns
+          WHERE status = 'generating' AND lease_expires_at < now()
+          ORDER BY lease_expires_at LIMIT ${limit}`,
+    );
+    return rows.map((r) => r.id);
+  }
+}
