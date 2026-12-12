@@ -9,8 +9,8 @@
 ## 1. 실행과 테스트
 
 ```bash
-docker compose up --build          # http://localhost:3000 (마이그레이션 후 서버 시작)
-docker compose run --rm test       # 전체 테스트 + 커버리지 (테스트 전용 DB chat_test)
+docker compose up --build              # http://localhost:3000 (마이그레이션 후 서버 시작)
+docker compose run --rm --build test   # 전체 테스트 + 커버리지 (테스트 전용 DB chat_test)
 ```
 
 로컬에서 직접 돌릴 때(Node 24):
