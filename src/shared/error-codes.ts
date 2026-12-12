@@ -1,4 +1,4 @@
-// 화면과 서버가 같이 쓰는 에러 코드. 턴의 failure_reason에도 이 값이 들어간다.
+// 화면과 서버가 같이 쓰는 에러 코드. 턴의 failure_reason에는 이 중 환불 사유 네 가지만 들어간다.
 export const ErrorCode = {
   VALIDATION_FAILED: 'VALIDATION_FAILED',
   INSUFFICIENT_BALANCE: 'INSUFFICIENT_BALANCE',
@@ -14,3 +14,6 @@ export const ErrorCode = {
 } as const;
 
 export type ErrorCode = (typeof ErrorCode)[keyof typeof ErrorCode];
+
+/** 턴이 전액 환불로 끝난 사유. turns.failure_reason에 들어가는 값은 이 넷뿐이다 */
+export type TurnFailureReason = Extract<ErrorCode, 'PROVIDER_FAILED' | 'PROVIDER_TIMEOUT' | 'TURN_TIMEOUT' | 'LEASE_EXPIRED'>;

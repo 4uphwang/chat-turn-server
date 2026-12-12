@@ -54,7 +54,7 @@ describe('S2 client retry', () => {
 
   it('a retry for a turn whose stream is gone from memory (restart) waits on the DB until it ends', async () => {
     await app.postCredits('u1', { amount: 50, idempotency_key: 'c1' });
-    app.container().generator.crashNextTurns('after-start');
+    app.crashNextTurns('after-start');
     const first = await readSse(await app.postTurn(turnBody('k3')));
     expect(first).toHaveLength(1); // turn 이벤트만 받고 생성기가 "죽음"
     const turnId = turnIdOf(first)!;
@@ -69,7 +69,7 @@ describe('S2 client retry', () => {
 
   it('a retry for a turn whose server died ends with the refund error once the lease runs out, not a bare turn event', async () => {
     await app.postCredits('u1', { amount: 50, idempotency_key: 'c1' });
-    app.container().generator.crashNextTurns('after-start');
+    app.crashNextTurns('after-start');
     const first = await readSse(await app.postTurn(turnBody('k4')));
     // 기다리는 도중 끊어도(앱 종료) 바로 정리되고, 돈은 움직이지 않는다
     const abort = new AbortController();
@@ -85,7 +85,7 @@ describe('S2 client retry', () => {
   it('a retry for a turn another live server keeps extending waits past one lease and ends with done', async () => {
     await app.postCredits('u1', { amount: 50, idempotency_key: 'c1' });
     const { billing, config } = app.container();
-    app.container().generator.crashNextTurns('after-start');
+    app.crashNextTurns('after-start');
     const first = await readSse(await app.postTurn(turnBody('k7')));
     const turnId = turnIdOf(first)!;
     const owner = (await app.pool.query('SELECT lease_owner FROM turns WHERE id = $1', [turnId])).rows[0].lease_owner;
@@ -120,7 +120,7 @@ describe('S2 client retry', () => {
   it('a retry for a turn whose lease ran out long ago is refunded right away, without waiting another lease', async () => {
     await app.postCredits('u1', { amount: 50, idempotency_key: 'c1' });
     const { config } = app.container();
-    app.container().generator.crashNextTurns('after-start');
+    app.crashNextTurns('after-start');
     await readSse(await app.postTurn(turnBody('k8')));
     await new Promise((r) => setTimeout(r, config.leaseMs + 50));
     const startedAt = Date.now();
@@ -131,7 +131,7 @@ describe('S2 client retry', () => {
 
   it('a database error while a retry waits on the DB ends that stream with INTERNAL_ERROR instead of crashing the process', async () => {
     await app.postCredits('u1', { amount: 50, idempotency_key: 'c1' });
-    app.container().generator.crashNextTurns('after-start');
+    app.crashNextTurns('after-start');
     const first = await readSse(await app.postTurn(turnBody('k6')));
     const { turns } = app.container();
     const original = turns.getTurn.bind(turns);

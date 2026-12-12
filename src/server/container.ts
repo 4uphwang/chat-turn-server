@@ -6,7 +6,7 @@ import { createFakeAiProvider } from './ai-provider/fake-ai-provider';
 import { assertConfig, productionConfig, type AppConfig } from './config';
 import { createDb, type DbHandle } from './db/client';
 import { StreamHub } from './generation/stream-hub';
-import { TurnGenerator } from './generation/turn-generator';
+import { TurnGenerator, type GeneratorHooks } from './generation/turn-generator';
 import { BillingRepo, type BillingHooks } from './repo/billing-repo';
 import { TurnRepo } from './repo/turn-repo';
 import { CreditService } from './services/credit-service';
@@ -31,6 +31,7 @@ export function createContainer(o: {
   databaseUrl: string;
   config: AppConfig;
   billingHooks?: BillingHooks;
+  generatorHooks?: GeneratorHooks;
   providerFor?: (behavior: ProviderBehavior) => AiProvider;
 }): Container {
   assertConfig(o.config);
@@ -40,7 +41,7 @@ export function createContainer(o: {
   const hub = new StreamHub();
   const providerFor =
     o.providerFor ?? ((b: ProviderBehavior) => createFakeAiProvider(b, { charDelayMs: o.config.providerCharDelayMs }));
-  const generator = new TurnGenerator({ billing, turns, hub, providerFor, config: o.config });
+  const generator = new TurnGenerator({ billing, turns, hub, providerFor, config: o.config }, o.generatorHooks);
   return {
     config: o.config,
     db,

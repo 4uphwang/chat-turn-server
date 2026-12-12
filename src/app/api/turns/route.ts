@@ -11,16 +11,17 @@ export const POST = withJsonErrors(async (request: Request): Promise<Response> =
   const parsed = parseStartTurn(await readJson(request));
   if (!parsed.ok) return jsonError(400, ErrorCode.VALIDATION_FAILED, parsed.error);
   const result = await getContainer().turnService.start(parsed.value);
-  if (result.kind === 'insufficient') {
-    return jsonError(402, ErrorCode.INSUFFICIENT_BALANCE, 'balance is lower than the price of one turn', {
-      balance: result.balance,
-    });
+  switch (result.kind) {
+    case 'insufficient':
+      return jsonError(402, ErrorCode.INSUFFICIENT_BALANCE, 'balance is lower than the price of one turn', {
+        balance: result.balance,
+      });
+    case 'in_progress':
+      return jsonError(409, ErrorCode.TURN_IN_PROGRESS, 'an answer is still being generated in this conversation', {
+        turn_id: result.turnId,
+        balance: result.balance,
+      });
+    case 'stream':
+      return toSseResponse(result.events, request.signal);
   }
-  if (result.kind === 'in_progress') {
-    return jsonError(409, ErrorCode.TURN_IN_PROGRESS, 'an answer is still being generated in this conversation', {
-      turn_id: result.turnId,
-      balance: result.balance,
-    });
-  }
-  return toSseResponse(result.events, request.signal);
 });

@@ -1,5 +1,5 @@
 // API 응답과 SSE 이벤트의 단일 정의. 화면과 서버가 같이 쓴다.
-import type { ErrorCode } from './error-codes';
+import type { ErrorCode, TurnFailureReason } from './error-codes';
 import type { TurnStatus } from './turn-status';
 
 export interface TurnEventData {
@@ -39,7 +39,7 @@ export interface TurnView {
   status: TurnStatus;
   cost: number;
   body: string | null;
-  failure_reason: ErrorCode | null;
+  failure_reason: TurnFailureReason | null;
   refunded: boolean;
 }
 
@@ -68,7 +68,7 @@ export interface ActivityView {
     turn_id: string;
     status: TurnStatus;
     cost: number;
-    failure_reason: ErrorCode | null;
+    failure_reason: TurnFailureReason | null;
     created_at: string;
   }[];
 }

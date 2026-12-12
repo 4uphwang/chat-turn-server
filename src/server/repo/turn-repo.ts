@@ -1,19 +1,26 @@
 // 턴과 잔액 읽기. 돈을 움직이지 않는 조회만 있다.
 import { sql } from 'drizzle-orm';
-import type { ErrorCode } from '@/shared/error-codes';
+import type { TurnFailureReason } from '@/shared/error-codes';
 import type { ActivityView } from '@/shared/api-types';
 import type { TurnStatus } from '@/shared/turn-status';
 import type { DbHandle } from '../db/client';
 
-export interface TurnRecord {
+interface TurnBase {
   id: string;
   userId: string;
   conversationId: string;
-  status: TurnStatus;
   cost: number;
-  body: string | null;
-  failureReason: ErrorCode | null;
 }
+
+/** 상태마다 들고 있는 값이 다르다: 완료면 본문, 환불이면 사유. status로 좁히면 컴파일러가 안다. */
+export type TurnRecord = TurnBase &
+  (
+    | { status: 'generating'; body: null; failureReason: null }
+    | { status: 'completed'; body: string; failureReason: null }
+    | { status: 'refunded'; body: null; failureReason: TurnFailureReason }
+  );
+
+export type FinishedTurn = Exclude<TurnRecord, { status: 'generating' }>;
 
 export interface TurnRow {
   id: string;
@@ -22,22 +29,25 @@ export interface TurnRow {
   status: TurnStatus;
   cost: number;
   body: string | null;
-  failure_reason: ErrorCode | null;
+  failure_reason: TurnFailureReason | null;
   [column: string]: unknown;
 }
 
 export const TURN_COLUMNS = sql.raw('id, user_id, conversation_id, status, cost, body, failure_reason');
 
+/** DB 행을 상태별 모양으로 바꾼다. 상태와 맞지 않는 행(완료인데 본문 없음 등)은 여기서 한 번 막는다. */
 export function toTurnRecord(row: TurnRow): TurnRecord {
-  return {
-    id: row.id,
-    userId: row.user_id,
-    conversationId: row.conversation_id,
-    status: row.status,
-    cost: row.cost,
-    body: row.body,
-    failureReason: row.failure_reason,
-  };
+  const base = { id: row.id, userId: row.user_id, conversationId: row.conversation_id, cost: row.cost };
+  switch (row.status) {
+    case 'generating':
+      return { ...base, status: 'generating', body: null, failureReason: null };
+    case 'completed':
+      if (row.body === null) throw new Error(`turn ${row.id} is completed without a body`);
+      return { ...base, status: 'completed', body: row.body, failureReason: null };
+    case 'refunded':
+      if (row.failure_reason === null) throw new Error(`turn ${row.id} is refunded without a reason`);
+      return { ...base, status: 'refunded', body: null, failureReason: row.failure_reason };
+  }
 }
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -96,7 +106,7 @@ export class TurnRepo {
       this.handle.db.execute<ActivityView['entries'][number]>(sql`
         SELECT id, amount, entry_type, turn_id, to_json(created_at) #>> '{}' AS created_at FROM ledger_entries
         WHERE user_id = ${userId} ORDER BY created_at DESC, id LIMIT ${limit}`),
-      this.handle.db.execute<{ id: string; status: TurnStatus; cost: number; failure_reason: ErrorCode | null; created_at: string }>(sql`
+      this.handle.db.execute<{ id: string; status: TurnStatus; cost: number; failure_reason: TurnFailureReason | null; created_at: string }>(sql`
         SELECT id, status, cost, failure_reason, to_json(created_at) #>> '{}' AS created_at FROM turns
         WHERE user_id = ${userId} ORDER BY created_at DESC, id LIMIT ${limit}`),
     ]);

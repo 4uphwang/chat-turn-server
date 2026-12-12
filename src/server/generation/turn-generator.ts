@@ -1,7 +1,7 @@
 // 턴 하나를 끝까지 생성한다. 요청 연결과 분리되어 있어서 화면을 닫아도 계속된다 (D1).
 // 살아 있는 동안 임대를 늘리고(D4), 끝 상태는 billing-repo의 조건부 UPDATE로만 쓴다.
 import type { ProviderBehavior, SseEvent } from '@/shared/api-types';
-import { ErrorCode } from '@/shared/error-codes';
+import { ErrorCode, type TurnFailureReason } from '@/shared/error-codes';
 import { ProviderError, type AiProvider } from '../ai-provider/ai-provider';
 import type { AppConfig } from '../config';
 import type { BillingRepo } from '../repo/billing-repo';
@@ -9,6 +9,12 @@ import type { TurnRepo } from '../repo/turn-repo';
 import type { StreamHub } from './stream-hub';
 
 export type CrashPoint = 'after-start' | 'before-complete' | 'after-complete';
+
+/** 테스트가 서버 다운을 흉내 내는 자리. 운영에서는 비어 있다(BillingHooks와 같은 방식). */
+export interface GeneratorHooks {
+  /** 이 턴을 어느 지점에서 "다운"시킬지. undefined면 끝까지 정상으로 돈다 */
+  crashPointFor?(turnId: string): CrashPoint | undefined;
+}
 
 export interface GeneratorDeps {
   billing: BillingRepo;
@@ -28,24 +34,26 @@ export interface GenerationJob {
 
 /** 생성을 멈추게 한 이유. AbortSignal.reason으로 전달된다. */
 class StopReason extends Error {
-  constructor(readonly code: ErrorCode) {
+  constructor(readonly code: TurnFailureReason) {
     super(code);
   }
 }
 
 class ProviderTimeout extends Error {}
 
-type Outcome = { ok: true; body: string } | { ok: false; code: ErrorCode };
+type Outcome = { ok: true; body: string } | { ok: false; code: TurnFailureReason };
 
 export class TurnGenerator {
   private readonly running = new Set<Promise<void>>();
-  private readonly crashPlan: CrashPoint[] = [];
 
-  constructor(private readonly deps: GeneratorDeps) {}
+  constructor(
+    private readonly deps: GeneratorDeps,
+    private readonly hooks: GeneratorHooks = {},
+  ) {}
 
   /** 바로 반환한다. 작업은 drain()이 기다릴 수 있게 추적한다. */
   start(job: GenerationJob): void {
-    const crashAt = this.crashPlan.shift();
+    const crashAt = this.hooks.crashPointFor?.(job.turnId);
     const task = this.run(job, crashAt)
       .catch((error) => this.failUnexpectedly(job, error))
       .finally(() => this.running.delete(task));
@@ -54,11 +62,6 @@ export class TurnGenerator {
 
   async drain(): Promise<void> {
     while (this.running.size > 0) await Promise.allSettled([...this.running]);
-  }
-
-  /** 테스트 전용: 다음에 시작하는 턴 count개를 그 지점에서 "서버 다운"시킨다. */
-  crashNextTurns(at: CrashPoint, count = 1): void {
-    for (let i = 0; i < count; i++) this.crashPlan.push(at);
   }
 
   private async run(job: GenerationJob, crashAt: CrashPoint | undefined): Promise<void> {

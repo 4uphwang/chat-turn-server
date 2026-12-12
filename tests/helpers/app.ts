@@ -4,6 +4,7 @@ import { createFakeAiProvider } from '@/server/ai-provider/fake-ai-provider';
 import { testConfig, type AppConfig } from '@/server/config';
 import { createContainer, setContainer, type Container } from '@/server/container';
 import { createDb } from '@/server/db/client';
+import type { CrashPoint } from '@/server/generation/turn-generator';
 import type { BillingHooks } from '@/server/repo/billing-repo';
 import type { ProviderBehavior } from '@/shared/api-types';
 import * as turnRoute from '@/app/api/turns/route';
@@ -12,6 +13,7 @@ import * as balanceRoute from '@/app/api/users/[userId]/balance/route';
 import * as creditsRoute from '@/app/api/users/[userId]/credits/route';
 import * as sweepRoute from '@/app/api/maintenance/sweep/route';
 import * as activityRoute from '@/app/api/users/[userId]/activity/route';
+import { CrashPlan } from './crash-plan';
 import { assertLedgerMatchesBalance, resetDb } from './db';
 
 const BASE = 'http://test.local';
@@ -42,11 +44,13 @@ export function useTestApp(
   const url = process.env.DATABASE_URL!;
   const admin = createDb(url);
   let container: Container;
+  let crashes = new CrashPlan();
   const boot = () => {
     container = createContainer({
       databaseUrl: url,
       config: { ...testConfig, ...o.config },
       billingHooks: o.billingHooks,
+      generatorHooks: crashes,
       providerFor: o.providerFor,
     });
     setContainer(container);
@@ -54,6 +58,7 @@ export function useTestApp(
 
   beforeEach(async () => {
     await resetDb(admin);
+    crashes = new CrashPlan();
     boot();
   });
   afterEach(async () => {
@@ -72,6 +77,8 @@ export function useTestApp(
 
   return {
     container: () => container,
+    /** 다음에 시작하는 턴 count개를 그 지점에서 "서버 다운"시킨다 */
+    crashNextTurns: (at: CrashPoint, count = 1) => crashes.crashNextTurns(at, count),
     pool: admin.pool,
     /** 서버 재시작 흉내: 옛 컨테이너(메모리의 허브·생성기)를 버리고 새로 만든다. DB는 그대로. */
     restart: async () => {

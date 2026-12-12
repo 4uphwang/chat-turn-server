@@ -13,7 +13,7 @@ describe('S3 crash before complete', () => {
 
   it('ⓐ down before ② : the turn stays generating, then the sweeper refunds it after the lease', async () => {
     await app.postCredits('u1', { amount: 50, idempotency_key: 'c1' });
-    app.container().generator.crashNextTurns('before-complete');
+    app.crashNextTurns('before-complete');
     const events = await readSse(await app.postTurn(turnBody('k1')));
     const turnId = events[0].event === 'turn' ? events[0].data.turn_id : '';
     expect(events.some((e) => e.event === 'done' || e.event === 'error')).toBe(false);
@@ -27,7 +27,7 @@ describe('S3 crash before complete', () => {
 
   it('ⓑ down after ② (before done is sent): completed stays, the sweeper skips it, a retry gets the body', async () => {
     await app.postCredits('u1', { amount: 50, idempotency_key: 'c1' });
-    app.container().generator.crashNextTurns('after-complete');
+    app.crashNextTurns('after-complete');
     const events = await readSse(await app.postTurn(turnBody('k2')));
     const turnId = events[0].event === 'turn' ? events[0].data.turn_id : '';
     expect(events.some((e) => e.event === 'done')).toBe(false);

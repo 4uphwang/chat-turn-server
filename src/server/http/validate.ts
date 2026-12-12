@@ -15,7 +15,9 @@ export function isValidId(v: unknown): v is string {
   return typeof v === 'string' && v.length > 0 && v.length <= MAX_ID_LENGTH;
 }
 
-const isCount = (v: unknown) => v === undefined || (Number.isInteger(v) && (v as number) >= 0);
+const isInteger = (v: unknown): v is number => Number.isInteger(v);
+/** 생략했거나 0 이상의 정수 */
+const isOptionalCount = (v: unknown): v is number | undefined => v === undefined || (isInteger(v) && v >= 0);
 
 function parseBehavior(v: unknown): ProviderBehavior | null {
   if (v === undefined) return { type: 'ok' };
@@ -26,9 +28,9 @@ function parseBehavior(v: unknown): ProviderBehavior | null {
     case 'slow':
       return { type: v.type };
     case 'fail-before-first-token':
-      return isCount(v.fail_times) ? { type: v.type, fail_times: v.fail_times as number | undefined } : null;
+      return isOptionalCount(v.fail_times) ? { type: v.type, fail_times: v.fail_times } : null;
     case 'disconnect-after-n':
-      return isCount(v.n) ? { type: v.type, n: v.n as number | undefined } : null;
+      return isOptionalCount(v.n) ? { type: v.type, n: v.n } : null;
     default:
       return null;
   }
@@ -54,11 +56,11 @@ export function parseStartTurn(body: unknown): Parsed<StartTurnInput> {
 export function parseCredits(body: unknown): Parsed<{ amount: number; idempotencyKey: string }> {
   if (!isRecord(body)) return { ok: false, error: 'body must be a JSON object' };
   const { amount, idempotency_key } = body;
-  if (!Number.isInteger(amount) || (amount as number) < 1 || (amount as number) > MAX_CREDIT_AMOUNT) {
+  if (!isInteger(amount) || amount < 1 || amount > MAX_CREDIT_AMOUNT) {
     return { ok: false, error: `amount must be an integer between 1 and ${MAX_CREDIT_AMOUNT}` };
   }
   if (!isValidId(idempotency_key)) return { ok: false, error: `idempotency_key must be 1~${MAX_ID_LENGTH} characters` };
-  return { ok: true, value: { amount: amount as number, idempotencyKey: idempotency_key } };
+  return { ok: true, value: { amount, idempotencyKey: idempotency_key } };
 }
 
 /** 본문이 JSON이 아니면 undefined (→ 400) */

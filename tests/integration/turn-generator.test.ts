@@ -7,7 +7,8 @@ import { TurnGenerator } from '@/server/generation/turn-generator';
 import { BillingRepo } from '@/server/repo/billing-repo';
 import { TurnRepo } from '@/server/repo/turn-repo';
 import type { ProviderBehavior, SseEvent } from '@/shared/api-types';
-import type { ErrorCode } from '@/shared/error-codes';
+import type { TurnFailureReason } from '@/shared/error-codes';
+import { CrashPlan } from '../helpers/crash-plan';
 import { useTestDb } from '../helpers/db';
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
@@ -29,7 +30,8 @@ describe('TurnGenerator', () => {
         },
       };
     };
-    const generator = new TurnGenerator({ billing, turns: turnRepo, hub, providerFor, config });
+    const crashes = new CrashPlan();
+    const generator = new TurnGenerator({ billing, turns: turnRepo, hub, providerFor, config }, crashes);
     async function run(behavior: ProviderBehavior) {
       await billing.addCredits('u1', 50, 'charge-1');
       const r = await billing.debitAndStartTurn({
@@ -42,7 +44,7 @@ describe('TurnGenerator', () => {
       generator.start({ turnId: r.turn.id, userId: 'u1', message: 'hi', owner: 'g1', behavior });
       return { id: r.turn.id, events };
     }
-    return { hub, calls, generator, billing, run };
+    return { hub, calls, generator, billing, crashes, run };
   }
 
   const deltas = (events: SseEvent[]) => events.filter((e) => e.event === 'delta');
@@ -121,8 +123,8 @@ describe('TurnGenerator', () => {
   });
 
   it('crash before complete: the turn stays generating with no body and leaves the hub', async () => {
-    const { generator, hub, run } = setup();
-    generator.crashNextTurns('before-complete');
+    const { generator, hub, crashes, run } = setup();
+    crashes.crashNextTurns('before-complete');
     const { id, events } = await run({ type: 'ok' });
     await generator.drain();
     expect(await turns.getTurn(id)).toMatchObject({ status: 'generating', body: null });
@@ -134,8 +136,8 @@ describe('TurnGenerator', () => {
   });
 
   it('crash after complete: the turn is completed but no done event is sent', async () => {
-    const { generator, run } = setup();
-    generator.crashNextTurns('after-complete');
+    const { generator, crashes, run } = setup();
+    crashes.crashNextTurns('after-complete');
     const { id, events } = await run({ type: 'ok' });
     await generator.drain();
     expect((await turns.getTurn(id))?.status).toBe('completed');
@@ -143,8 +145,8 @@ describe('TurnGenerator', () => {
   });
 
   it('crash right after start: nothing is streamed and the turn stays generating', async () => {
-    const { generator, run } = setup();
-    generator.crashNextTurns('after-start');
+    const { generator, crashes, run } = setup();
+    crashes.crashNextTurns('after-start');
     const { id, events } = await run({ type: 'ok' });
     await generator.drain();
     expect(events).toEqual([]);
@@ -239,7 +241,7 @@ describe('TurnGenerator', () => {
 
   it('the sweeper refunds first while the provider fails: the stream reports LEASE_EXPIRED, matching the database', async () => {
     class SweptFirst extends BillingRepo {
-      override async refundTurn(turnId: string, reason: ErrorCode, by: { owner: string } | 'sweeper') {
+      override async refundTurn(turnId: string, reason: TurnFailureReason, by: { owner: string } | 'sweeper') {
         if (by !== 'sweeper') {
           await handle.pool.query(`UPDATE turns SET lease_expires_at = now() - interval '1 second' WHERE id = $1`, [turnId]);
           await super.refundTurn(turnId, 'LEASE_EXPIRED', 'sweeper');

@@ -6,8 +6,9 @@ import type { AppConfig } from '../config';
 import type { StreamHub } from '../generation/stream-hub';
 import type { TurnGenerator } from '../generation/turn-generator';
 import type { BillingRepo } from '../repo/billing-repo';
-import type { TurnRecord, TurnRepo } from '../repo/turn-repo';
+import type { FinishedTurn, TurnRecord, TurnRepo } from '../repo/turn-repo';
 import { EventQueue } from './event-queue';
+import { sweepTurn } from './stale-turn-sweeper';
 
 export interface StartTurnInput {
   userId: string;
@@ -50,15 +51,21 @@ export class TurnService {
       owner,
       leaseMs: config.leaseMs,
     });
-    if (result.kind === 'insufficient' || result.kind === 'in_progress') return result;
-    if (result.kind === 'existing') return { kind: 'stream', events: this.resume(result.turn) };
-
-    // 새 턴: 생성기를 시작하기 전에 구독해야 첫 글자를 놓치지 않는다.
-    const turnId = result.turn.id;
-    hub.open(turnId);
-    const events = this.follow(result.turn);
-    generator.start({ turnId, userId: input.userId, message: input.message, owner, behavior: input.behavior });
-    return { kind: 'stream', events };
+    switch (result.kind) {
+      case 'insufficient':
+      case 'in_progress':
+        return result;
+      case 'existing':
+        return { kind: 'stream', events: this.resume(result.turn) };
+      case 'started': {
+        // 새 턴: 생성기를 시작하기 전에 구독해야 첫 글자를 놓치지 않는다.
+        const turnId = result.turn.id;
+        hub.open(turnId);
+        const events = this.follow(result.turn);
+        generator.start({ turnId, userId: input.userId, message: input.message, owner, behavior: input.behavior });
+        return { kind: 'stream', events };
+      }
+    }
   }
 
   async getTurn(turnId: string): Promise<TurnView | null> {
@@ -115,7 +122,7 @@ export class TurnService {
       await sleep(POLL_MS);
       if (isClosed()) return queue.end();
       if (Date.now() >= deadline) {
-        await this.d.billing.refundTurn(turnId, ErrorCode.LEASE_EXPIRED, 'sweeper');
+        await sweepTurn(this.d, turnId);
         deadline = Date.now() + this.d.config.leaseMs;
       }
       const turn = await this.d.turns.getTurn(turnId);
@@ -135,21 +142,24 @@ export class TurnService {
     });
   }
 
-  private async pushFinished(queue: EventQueue, turn: TurnRecord, withTurnEvent = true): Promise<void> {
+  private async pushFinished(queue: EventQueue, turn: FinishedTurn, withTurnEvent = true): Promise<void> {
     const balance = await this.d.turns.getBalance(turn.userId);
     if (withTurnEvent) queue.push({ event: 'turn', data: { turn_id: turn.id, status: turn.status, cost: turn.cost } });
-    if (turn.status === 'completed') {
-      // CHECK turns_completed_has_body가 본문을 보장한다
-      queue.push({ event: 'delta', data: { text: turn.body! } });
-      queue.push({ event: 'done', data: { turn_id: turn.id, status: 'completed', balance } });
-    } else {
-      // refundTurn은 언제나 사유를 함께 쓴다
-      queue.push({
-        event: 'error',
-        data: { turn_id: turn.id, code: turn.failureReason!, refunded: true, balance },
-      });
-    }
+    for (const event of finishedEvents(turn, balance)) queue.push(event);
     queue.end();
+  }
+}
+
+/** 끝난 턴의 저장된 결과. 상태가 늘면 컴파일러가 여기서 빠진 경우를 알려 준다(모든 경우가 return). */
+function finishedEvents(turn: FinishedTurn, balance: number): SseEvent[] {
+  switch (turn.status) {
+    case 'completed':
+      return [
+        { event: 'delta', data: { text: turn.body } },
+        { event: 'done', data: { turn_id: turn.id, status: 'completed', balance } },
+      ];
+    case 'refunded':
+      return [{ event: 'error', data: { turn_id: turn.id, code: turn.failureReason, refunded: true, balance } }];
   }
 }
 
