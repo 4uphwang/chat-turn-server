@@ -33,8 +33,4 @@ if (import.meta.url === `file://${process.argv[1]}`) { … }
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) { … }
 ```
 
-`scripts/sweep-stale-turns.ts`도 같은 방식으로 썼어요. 배운 점은 "테스트가 통과한다"와 "명령이 동작한다"는 다르다는 거예요. 그래서 제출 전 확인에 깨끗한 클론에서 `docker compose up`과 `docker compose run --rm test`를 실제로 돌려 보는 단계를 넣었어요.
-
-### 그 밖에: 재요청 대기 중 DB 오류가 프로세스를 죽일 수 있던 문제
-
-같은 키로 다시 보낸 요청이 DB를 폴링하는 비동기 작업을 AI가 `void promise`로 띄워 두었어요. 그 사이 DB 오류가 나면 처리되지 않은 거절이 되어 Node 프로세스가 종료될 수 있었어요. 커버리지 100% 관문을 채우다 테스트 정리 시점의 이상한 에러로 드러났고, 먼저 실패하는 테스트(`s2-client-retry`의 "a database error while a retry waits on the DB…")를 쓰고 나서 오류가 나면 그 스트림만 닫도록 고쳤어요.
+`scripts/sweep-stale-turns.ts`도 같은 방식으로 썼어요. 배운 점은 "테스트가 통과한다"와 "명령이 동작한다"는 다르다는 거예요. 그래서 제출 전 확인에 깨끗한 클론에서 `docker compose up --build`과 `docker compose run --rm --build test`를 실제로 돌려 보는 단계를 넣었어요.

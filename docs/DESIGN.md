@@ -1,12 +1,12 @@
 # 설계 메모
 
-메시지 한 턴의 상태, 실패해도 잔액과 원장이 맞는 이유, 동시성 장치, 멈춘 턴 판단을 정리했어요. SQL은 `src/server/repo/billing-repo.ts`에 있는 문장 그대로예요.
+메시지 한 턴의 상태, 실패해도 잔액과 원장이 맞는 이유, 동시성 장치, 멈춘 턴 판단을 정리했어요. 5장에는 돈이 움직이는 핵심 SQL 둘(시작·환불)만 실었고, 나머지는 `src/server/repo/`에 있어요.
 
 ## 1. 턴 상태 전이
 
 ```mermaid
 stateDiagram-v2
-  [*] --> generating : ① 지갑 잠금 → 같은 키 조회 → 잔액 확인 → −10 → 턴 INSERT → 원장 debit
+  [*] --> generating : ① 지갑 잠금 → 같은 키 조회 → 같은 대화의 진행 중 턴 확인 → 잔액 확인 → −10 → 턴 INSERT → 원장 debit
   generating --> generating : 임대 연장 (5초마다)
   generating --> completed : ② 본문 + completed 한 문장
   generating --> refunded : ③ 공급사 실패 · 시간 초과 · 전체 상한 → +10, 원장 refund
@@ -41,9 +41,7 @@ stateDiagram-v2
 | 조건부 UPDATE `WHERE status = 'generating'` | 이중 종료, 완료·환불 경합(S5) | UPDATE는 행을 잠그고, 기다린 뒤 조건을 최신 행으로 다시 평가해요. 이미 바뀌었으면 0행 |
 | 유니크·부분 유니크 인덱스 | 중복 턴(같은 키), 이중 환불, 중복 충전, 한 대화에 진행 중 턴 둘 | 격리 수준과 상관없이 동시 INSERT 중 하나를 막아요. 조건부 UPDATE와 지갑 잠금 안의 확인 뒤에 있는 최종 방어예요 |
 
-**한 대화에 진행 중인 턴은 하나**: 같은 대화의 두 턴이 동시에 생성되면 둘 다 같은 기록을 보고 답해 대화가 갈라지는데, DB에는 한 줄로 쌓여 다음 턴의 AI가 기록을 잘못 읽어요. 그래서 ①에서 같은 키 확인 다음, 잔액 확인 전에 같은 대화의 `generating` 턴을 찾아 있으면 409로 롤백해요(차감 없음). 지갑 잠금 안이라 확인과 INSERT 사이에 끼어들 틈이 없어요.
-
-**고르지 않은 것**: SERIALIZABLE은 충돌 시 직렬화 실패가 나서 모든 트랜잭션에 재시도 루프가 필요해요. Redis 락은 돈과 다른 저장소라 한 트랜잭션으로 묶이지 않아 락 만료와 커밋 사이에 틈이 생겨요. 낙관적 잠금은 잔액처럼 경합이 잦은 행에서 재시도가 많아요.
+**한 대화에 진행 중인 턴은 하나**: 같은 대화의 두 턴이 동시에 생성되면 같은 기록을 보고 답해 대화가 갈라져요. 그래서 ①에서 같은 대화의 `generating` 턴이 있으면 409로 롤백해요(차감 없음). 지갑 잠금 안이라 확인과 INSERT 사이에 틈이 없어요. 고르지 않은 장치(SERIALIZABLE, Redis 락 등)와 이유는 README D5에 있어요.
 
 **데드락이 없는 이유**: ①은 지갑을 잠그고 새 턴을 만들 뿐이라, ③이 잠근 기존 턴을 기다리지 않아요. ③은 턴 → 지갑 순서로만 잠가요. 정리 작업은 턴마다 트랜잭션을 따로 열어서 여러 사용자의 지갑을 한 번에 쥐지 않아요. 통합 테스트에서 시작·환불 100쌍 동시 실행, 정리 작업 2개 동시 실행으로 확인했어요.
 
@@ -57,6 +55,8 @@ stateDiagram-v2
 2. 완료·연장·환불이 모두 `status = 'generating'` 조건이라, 정리 작업이 먼저 닫으면 생성 쪽 완료는 0행이고 저장하지 않아요.
 3. 연장이 0행이면 생성기는 바로 멈추고 `LEASE_EXPIRED`를 보내요.
 4. 남는 손해는 사용자가 답 대신 환불을 받는 것뿐이에요. 돈은 맞아요.
+
+같은 키로 다시 받는 요청이 만든 서버 없는 턴(재시작 직후)을 기다릴 때도, 임대 한 번 분량마다 정리 작업과 같은 조건으로 환불을 시도해요. 그래서 그 스트림도 언제나 `done`이나 `error`로 끝나요.
 
 임대는 "생성기가 살아 있나"만 봐요. 글자가 아주 느리게 계속 오면 연장이 끝없이 이어지니, 턴 전체 상한 120초를 넘으면 `TURN_TIMEOUT`으로 환불해요. `lease_owner`는 나중에 다른 프로세스가 턴을 이어받을 때 옛 생성기의 쓰기를 막는 펜싱 토큰이에요(지금은 이어받는 경로가 없어 미리 넣은 방어).
 
@@ -79,20 +79,7 @@ INSERT INTO ledger_entries (user_id, amount, entry_type, turn_id) VALUES ($user,
 COMMIT;
 ```
 
-**연장**
-
-```sql
-UPDATE turns SET lease_expires_at = now() + make_interval(secs => $leaseMs::float8 / 1000), updated_at = now()
-WHERE id = $turn AND status = 'generating' AND lease_owner = $owner;   -- 0행이면 생성 중단
-```
-
-**② 완료**
-
-```sql
-UPDATE turns SET status = 'completed', body = $body, lease_owner = NULL, lease_expires_at = NULL, updated_at = now()
-WHERE id = $turn AND status = 'generating' AND lease_owner = $owner
-RETURNING id;                                                          -- 0행이면 이미 환불됨
-```
+**② 완료**는 한 문장이에요: `UPDATE turns SET status = 'completed', body = $body, … WHERE id = $turn AND status = 'generating' AND lease_owner = $owner`. 0행이면 이미 환불된 턴이라 저장하지 않아요. 연장도 같은 조건의 UPDATE이고, 0행이면 생성을 멈춰요.
 
 **③ 환불** — 생성 쪽은 `AND lease_owner = $owner`, 정리 작업은 `AND lease_expires_at < now()`
 
@@ -107,17 +94,4 @@ INSERT INTO ledger_entries (user_id, amount, entry_type, turn_id) VALUES ($user,
 COMMIT;
 ```
 
-**충전** — 원장을 먼저 넣고, 들어갔을 때만 잔액을 올려요. 같은 키가 동시에 와도 두 번째는 0행이라 에러 없이 `applied:false`예요.
-
-```sql
-INSERT INTO wallets (user_id) VALUES ($user) ON CONFLICT (user_id) DO NOTHING;
-INSERT INTO ledger_entries (user_id, amount, entry_type, idempotency_key) VALUES ($user, $amount, 'credit', $key)
-ON CONFLICT (user_id, idempotency_key) WHERE entry_type = 'credit' DO NOTHING RETURNING id;
-UPDATE wallets SET balance = balance + $amount, updated_at = now() WHERE user_id = $user RETURNING balance; -- 1행일 때만
-```
-
-**정리 작업 후보** (잠금 없음. 실제 판단은 ③의 조건부 UPDATE가 해요)
-
-```sql
-SELECT id FROM turns WHERE status = 'generating' AND lease_expires_at < now() ORDER BY lease_expires_at LIMIT 100;
-```
+충전은 원장 INSERT(같은 키는 `ON CONFLICT DO NOTHING`)가 들어갔을 때만 잔액을 올려, 같은 키가 동시에 와도 한 번만 반영돼요. 정리 작업은 후보를 잠금 없이 고르고, 실제 판단은 ③의 조건부 UPDATE가 해요.
