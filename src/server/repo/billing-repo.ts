@@ -1,5 +1,6 @@
 // 돈은 이 파일에서만 움직인다. 지갑 변경과 원장 INSERT는 항상 같은 트랜잭션이다 (C5).
 // 격리 수준은 Postgres 기본값 READ COMMITTED. 지키는 장치는 행 잠금, 유니크, 조건부 UPDATE 세 가지다 (D5).
+// 쿼리는 빌더 대신 SQL 문장 그대로 쓴다. 잠금·조건이 코드에 보이고, 설계 메모의 SQL과 그대로 대조된다.
 import { sql } from 'drizzle-orm';
 import type { TurnFailureReason } from '@/shared/error-codes';
 import type { DbHandle } from '../db/client';
