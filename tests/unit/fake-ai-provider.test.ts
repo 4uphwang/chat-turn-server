@@ -95,4 +95,11 @@ describe('fake AI provider', () => {
     }
     expect(chars.length).toBe(2);
   });
+
+  it('hang ends at once when the signal was already aborted', async () => {
+    const ac = new AbortController();
+    ac.abort(new Error('stopped'));
+    const it = createFakeAiProvider({ type: 'hang' }, { charDelayMs: 1 }).stream('hi', ac.signal)[Symbol.asyncIterator]();
+    await expect(it.next()).rejects.toThrow('stopped');
+  });
 });

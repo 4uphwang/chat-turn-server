@@ -20,6 +20,9 @@ export default defineConfig({
     coverage: {
       provider: 'v8',
       include: ['src/server/**'],
+      // schema.ts는 표 선언뿐이라 실행할 줄이 없다(마이그레이션이 그 결과물)
+      exclude: ['src/server/db/schema.ts'],
+      thresholds: { lines: 100, branches: 100, functions: 100, statements: 100 },
       reporter: ['text', 'html'],
     },
   },

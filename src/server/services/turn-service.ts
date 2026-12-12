@@ -68,7 +68,7 @@ export class TurnService {
   private resume(turn: TurnRecord): AsyncIterable<SseEvent> {
     if (turn.status === 'generating') return this.follow(turn);
     const queue = new EventQueue();
-    void this.pushFinished(queue, turn);
+    this.inBackground(queue, this.pushFinished(queue, turn));
     return queue;
   }
 
@@ -87,7 +87,7 @@ export class TurnService {
     if (!sub) {
       let closed = false;
       queue.whenClosed(() => (closed = true));
-      void this.pollUntilFinished(queue, turn.id, () => closed);
+      this.inBackground(queue, this.pollUntilFinished(queue, turn.id, () => closed));
       return queue;
     }
     queue.whenClosed(() => sub.unsubscribe());
@@ -102,24 +102,34 @@ export class TurnService {
   /** 허브가 없는 진행 중 턴: 최대 LEASE_MS 동안 DB를 본다. 그래도 안 끝나면 turn만 보내고 닫는다(정리 작업이 곧 환불). */
   private async pollUntilFinished(queue: EventQueue, turnId: string, isClosed: () => boolean): Promise<void> {
     const deadline = Date.now() + this.d.config.leaseMs;
-    while (!isClosed() && Date.now() < deadline) {
+    for (;;) {
       await sleep(POLL_MS);
+      if (isClosed() || Date.now() >= deadline) return queue.end();
       const turn = await this.d.turns.getTurn(turnId);
       if (turn && turn.status !== 'generating') return this.pushFinished(queue, turn, false);
     }
-    queue.end();
+  }
+
+  /** 응답을 채우는 비동기 작업. DB 오류가 나면 그 스트림만 닫는다(처리 안 된 거절로 프로세스가 죽지 않게). */
+  private inBackground(queue: EventQueue, work: Promise<void>): void {
+    work.catch((error) => {
+      console.error('[turn-service] stream ended by an error', error);
+      queue.end();
+    });
   }
 
   private async pushFinished(queue: EventQueue, turn: TurnRecord, withTurnEvent = true): Promise<void> {
     const balance = await this.d.turns.getBalance(turn.userId);
     if (withTurnEvent) queue.push({ event: 'turn', data: { turn_id: turn.id, status: turn.status, cost: turn.cost } });
     if (turn.status === 'completed') {
-      queue.push({ event: 'delta', data: { text: turn.body ?? '' } });
+      // CHECK turns_completed_has_body가 본문을 보장한다
+      queue.push({ event: 'delta', data: { text: turn.body! } });
       queue.push({ event: 'done', data: { turn_id: turn.id, status: 'completed', balance } });
     } else {
+      // refundTurn은 언제나 사유를 함께 쓴다
       queue.push({
         event: 'error',
-        data: { turn_id: turn.id, code: turn.failureReason ?? 'LEASE_EXPIRED', refunded: true, balance },
+        data: { turn_id: turn.id, code: turn.failureReason!, refunded: true, balance },
       });
     }
     queue.end();

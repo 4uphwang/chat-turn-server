@@ -102,4 +102,18 @@ describe('billing-repo: lease, complete, refund', () => {
     expect(errors).toEqual([]);
     expect(await count(`SELECT count(*) n FROM ledger_entries WHERE entry_type = 'refund'`)).toBe(100);
   });
+
+  it('refunding a turn that does not exist does nothing and reports balance 0', async () => {
+    const r = await billing.refundTurn('00000000-0000-0000-0000-000000000000', 'LEASE_EXPIRED', 'sweeper');
+    expect(r).toEqual({ refunded: false, balance: 0 });
+  });
+
+  it('a database error while starting a turn is thrown and nothing is written', async () => {
+    await billing.addCredits('u1', 50, 'c1');
+    await expect(
+      billing.debitAndStartTurn({ userId: 'u1', conversationId: 'c1', idempotencyKey: 'k1', price: 0, owner: 'g', leaseMs: 1000 }),
+    ).rejects.toThrow();
+    const { rows } = await handle.pool.query(`SELECT count(*)::int n FROM turns`);
+    expect(rows[0].n).toBe(0);
+  });
 });

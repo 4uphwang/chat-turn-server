@@ -14,6 +14,7 @@ describe('API validation and edges', () => {
     ['string', { amount: '10', idempotency_key: 'c1' }],
     ['too large', { amount: 1_000_001, idempotency_key: 'c1' }],
     ['missing key', { amount: 10 }],
+    ['an array body', []],
   ])('credits with %s amount → 400 and no money moves', async (_name, body) => {
     const res = await app.postCredits('u1', body);
     expect(res.status).toBe(400);
@@ -37,12 +38,25 @@ describe('API validation and edges', () => {
     ['missing user_id', { ...turnBody('k1'), user_id: undefined }],
     ['unknown provider behavior', { ...turnBody('k1'), provider_behavior: { type: 'nope' } }],
     ['not JSON', '{oops'],
+    ['an array body', []],
+    ['missing conversation_id', { ...turnBody('k1'), conversation_id: '' }],
+    ['idempotency_key too long', { ...turnBody('k1'), idempotency_key: 'k'.repeat(201) }],
+    ['provider_behavior not an object', { ...turnBody('k1'), provider_behavior: 'ok' }],
+    ['negative fail_times', { ...turnBody('k1'), provider_behavior: { type: 'fail-before-first-token', fail_times: -1 } }],
+    ['fractional n', { ...turnBody('k1'), provider_behavior: { type: 'disconnect-after-n', n: 1.5 } }],
   ])('turns with %s → 400 and no money moves', async (_name, body) => {
     await app.postCredits('u1', { amount: 50, idempotency_key: 'c1' });
     const res = await app.postTurn(body);
     expect(res.status).toBe(400);
     expect(await res.json()).toMatchObject({ code: 'VALIDATION_FAILED' });
     expect(await count(`SELECT count(*) n FROM turns`)).toBe(0);
+  });
+
+  it('provider_behavior is optional and defaults to ok', async () => {
+    await app.postCredits('u1', { amount: 50, idempotency_key: 'c1' });
+    const { provider_behavior: _omit, ...body } = turnBody('k1');
+    const events = await readSse(await app.postTurn(body));
+    expect(events.at(-1)).toMatchObject({ event: 'done', data: { balance: 40 } });
   });
 
   it('a user who never charged gets 402, no wallet is created, and the balance reads 0', async () => {

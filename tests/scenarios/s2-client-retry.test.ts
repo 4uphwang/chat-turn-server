@@ -66,4 +66,61 @@ describe('S2 client retry', () => {
     const retry = await readSse(await app.postTurn(turnBody('k3')));
     expect(retry.at(-1)).toMatchObject({ event: 'error', data: { code: 'LEASE_EXPIRED', refunded: true, balance: 50 } });
   });
+
+  it('a retry for a turn nobody finishes stops waiting after one lease with only the turn event', async () => {
+    await app.postCredits('u1', { amount: 50, idempotency_key: 'c1' });
+    app.container().generator.crashNextTurns('after-start');
+    const first = await readSse(await app.postTurn(turnBody('k4')));
+    const retry = await readSse(await app.postTurn(turnBody('k4')));
+    expect(retry).toEqual([first[0]]);
+    // 기다리는 도중 다시 끊어도(앱 종료) 바로 정리된다
+    const abort = new AbortController();
+    const left = await readSse(await app.postTurn(turnBody('k4'), abort.signal), { abort, stopWhen: (e) => e.length >= 1 });
+    expect(left).toEqual([first[0]]);
+    // 임대가 끝났으니 정리 작업이 환불한다
+    expect(await app.container().sweep()).toBe(1);
+  });
+
+  it('a retry after an unexpected server error replays the final error from memory', async () => {
+    await app.postCredits('u1', { amount: 50, idempotency_key: 'c1' });
+    const { billing } = app.container();
+    const original = billing.completeTurn.bind(billing);
+    billing.completeTurn = async () => {
+      throw new Error('db down');
+    };
+    const first = await readSse(await app.postTurn(turnBody('k5')));
+    billing.completeTurn = original;
+    expect(first.at(-1)).toMatchObject({ event: 'error', data: { code: 'INTERNAL_ERROR', refunded: false } });
+    const retry = await readSse(await app.postTurn(turnBody('k5')));
+    expect(retry[0]).toMatchObject({ event: 'turn', data: { status: 'generating' } });
+    expect(retry.at(-1)).toEqual(first.at(-1));
+    expect(deltaText(retry)).toBe(FAKE_RESPONSE);
+    await new Promise((r) => setTimeout(r, app.container().config.leaseMs + 20));
+    expect(await app.container().sweep()).toBe(1);
+  });
+
+  it('a database error while a retry waits on the DB ends that stream instead of crashing the process', async () => {
+    await app.postCredits('u1', { amount: 50, idempotency_key: 'c1' });
+    app.container().generator.crashNextTurns('after-start');
+    const first = await readSse(await app.postTurn(turnBody('k6')));
+    const { turns } = app.container();
+    const original = turns.getTurn.bind(turns);
+    turns.getTurn = async () => {
+      throw new Error('db down');
+    };
+    const unhandled: unknown[] = [];
+    const onUnhandled = (e: unknown) => unhandled.push(e);
+    process.on('unhandledRejection', onUnhandled);
+    try {
+      const retry = await readSse(await app.postTurn(turnBody('k6')));
+      await new Promise((r) => setTimeout(r, 20));
+      expect(retry).toEqual([first[0]]);
+      expect(unhandled).toEqual([]);
+    } finally {
+      process.off('unhandledRejection', onUnhandled);
+      turns.getTurn = original;
+    }
+    await new Promise((r) => setTimeout(r, app.container().config.leaseMs));
+    expect(await app.container().sweep()).toBe(1);
+  });
 });

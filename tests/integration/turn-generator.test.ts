@@ -15,7 +15,7 @@ describe('TurnGenerator', () => {
   const handle = useTestDb();
   const turns = new TurnRepo(handle);
 
-  function setup(config: AppConfig = testConfig, billing = new BillingRepo(handle)) {
+  function setup(config: AppConfig = testConfig, billing = new BillingRepo(handle), turnRepo: TurnRepo = turns) {
     const hub = new StreamHub();
     const calls = { providers: 0, streams: 0 };
     const providerFor = (b: ProviderBehavior): AiProvider => {
@@ -28,7 +28,7 @@ describe('TurnGenerator', () => {
         },
       };
     };
-    const generator = new TurnGenerator({ billing, turns, hub, providerFor, config });
+    const generator = new TurnGenerator({ billing, turns: turnRepo, hub, providerFor, config });
     async function run(behavior: ProviderBehavior) {
       await billing.addCredits('u1', 50, 'charge-1');
       const r = await billing.debitAndStartTurn({
@@ -163,6 +163,62 @@ describe('TurnGenerator', () => {
     await generator.drain();
     expect(last(events)).toMatchObject({ event: 'error', data: { turn_id: id, code: 'INTERNAL_ERROR', refunded: false, balance: 40 } });
     expect((await turns.getTurn(id))?.status).toBe('generating');
+    await handle.pool.query(`UPDATE turns SET lease_expires_at = now() - interval '1 second' WHERE id = $1`, [id]);
+    await new BillingRepo(handle).refundTurn(id, 'LEASE_EXPIRED', 'sweeper');
+  });
+
+  it('a heartbeat that fails once is skipped; the turn still completes', async () => {
+    let failed = 0;
+    class FlakyBilling extends BillingRepo {
+      override async extendLease(turnId: string, owner: string, leaseMs: number): Promise<boolean> {
+        if (failed === 0) {
+          failed += 1;
+          throw new Error('connection reset');
+        }
+        return super.extendLease(turnId, owner, leaseMs);
+      }
+    }
+    const { generator, run } = setup(testConfig, new FlakyBilling(handle));
+    const { id, events } = await run({ type: 'slow' });
+    await generator.drain();
+    expect(failed).toBe(1);
+    expect((await turns.getTurn(id))?.status).toBe('completed');
+    expect(last(events).event).toBe('done');
+  });
+
+  it('the sweeper closes the turn just before complete: complete writes nothing and the stream says LEASE_EXPIRED', async () => {
+    class LateBilling extends BillingRepo {
+      override async completeTurn(turnId: string, owner: string, body: string): Promise<boolean> {
+        await this.refundTurn(turnId, 'LEASE_EXPIRED', { owner });
+        return super.completeTurn(turnId, owner, body);
+      }
+    }
+    const { generator, run } = setup(testConfig, new LateBilling(handle));
+    const { id, events } = await run({ type: 'ok' });
+    await generator.drain();
+    expect(await turns.getTurn(id)).toMatchObject({ status: 'refunded', body: null });
+    expect(last(events)).toEqual({
+      event: 'error', data: { turn_id: id, code: 'LEASE_EXPIRED', refunded: true, balance: 50 },
+    });
+  });
+
+  it('when even the balance can not be read, the error event carries balance null', async () => {
+    class BrokenBilling extends BillingRepo {
+      override async completeTurn(): Promise<boolean> {
+        throw new Error('db down');
+      }
+    }
+    class BrokenTurns extends TurnRepo {
+      override async getBalance(): Promise<number> {
+        throw new Error('db down');
+      }
+    }
+    const { generator, run } = setup(testConfig, new BrokenBilling(handle), new BrokenTurns(handle));
+    const { id, events } = await run({ type: 'ok' });
+    await generator.drain();
+    expect(last(events)).toEqual({
+      event: 'error', data: { turn_id: id, code: 'INTERNAL_ERROR', refunded: false, balance: null },
+    });
     await handle.pool.query(`UPDATE turns SET lease_expires_at = now() - interval '1 second' WHERE id = $1`, [id]);
     await new BillingRepo(handle).refundTurn(id, 'LEASE_EXPIRED', 'sweeper');
   });

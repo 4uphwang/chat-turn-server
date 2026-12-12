@@ -28,7 +28,7 @@ export interface GenerationJob {
 
 /** 생성을 멈추게 한 이유. AbortSignal.reason으로 전달된다. */
 class StopReason extends Error {
-  constructor(readonly code: ErrorCode | 'CRASH') {
+  constructor(readonly code: ErrorCode) {
     super(code);
   }
 }
@@ -68,14 +68,14 @@ export class TurnGenerator {
     let heartbeatInFlight: Promise<void> = Promise.resolve();
 
     // 다운: 연장을 끄고, 공급사를 끊고, 이후 DB 쓰기를 하지 않고, 메모리(허브)에서도 사라진다.
+    // 다운 지점은 공급사 스트림 밖(시작 직후, 완료 앞뒤)이라 끊을 스트림은 없고, 연장만 끈다.
     const crash = () => {
-      stop.abort(new StopReason('CRASH'));
+      stop.abort();
       hub.forget(turnId);
     };
 
     const heartbeat = setInterval(() => {
       heartbeatInFlight = (async () => {
-        if (stop.signal.aborted) return;
         const alive = await billing.extendLease(turnId, owner, config.leaseMs);
         // 0행이면 정리 작업 등이 이미 닫은 턴이다. 더 쓰지 않고 멈춘다 (D4).
         if (!alive) stop.abort(new StopReason(ErrorCode.LEASE_EXPIRED));
@@ -84,11 +84,12 @@ export class TurnGenerator {
       });
     }, config.heartbeatMs);
     const cap = setTimeout(() => stop.abort(new StopReason(ErrorCode.TURN_TIMEOUT)), config.maxTurnMs);
+    // 멈추기로 한 뒤에는 임대를 더 늘리지 않는다.
+    stop.signal.addEventListener('abort', () => clearInterval(heartbeat), { once: true });
 
     try {
       if (crashAt === 'after-start') return crash();
       const outcome = await this.generate(job, stop.signal);
-      if (isCrashed(stop.signal)) return;
 
       if (outcome.ok) {
         if (crashAt === 'before-complete') return crash();
@@ -137,10 +138,7 @@ export class TurnGenerator {
           hub.publish(job.turnId, { event: 'delta', data: { text: next.value } });
         }
       } catch (error) {
-        if (signal.reason instanceof StopReason) {
-          const code = signal.reason.code;
-          return { ok: false, code: code === 'CRASH' ? ErrorCode.LEASE_EXPIRED : code };
-        }
+        if (signal.reason instanceof StopReason) return { ok: false, code: signal.reason.code };
         if (error instanceof ProviderTimeout) return { ok: false, code: ErrorCode.PROVIDER_TIMEOUT };
         const retryable = error instanceof ProviderError && body === '' && attempt < config.providerRetryBeforeFirstToken;
         if (!retryable) return { ok: false, code: ErrorCode.PROVIDER_FAILED };
@@ -159,15 +157,11 @@ export class TurnGenerator {
   }
 }
 
-function isCrashed(signal: AbortSignal): boolean {
-  return signal.reason instanceof StopReason && signal.reason.code === 'CRASH';
-}
-
 function errorEvent(turnId: string, code: ErrorCode, refunded: boolean, balance: number | null): SseEvent {
   return { event: 'error', data: { turn_id: turnId, code, refunded, balance } };
 }
 
-/** 다음 글자를 기다린다. timeoutMs 안에 안 오면 이번 시도를 끊고 ProviderTimeout. */
+/** 다음 글자를 기다린다. timeoutMs 안에 안 오면 이번 시도를 ProviderTimeout으로 끊는다. 다른 이유로 끊겨도 바로 돌아온다. */
 function nextWithTimeout(
   chars: AsyncIterator<string>,
   timeoutMs: number,
@@ -175,20 +169,15 @@ function nextWithTimeout(
 ): Promise<IteratorResult<string>> {
   const next = chars.next();
   next.catch(() => {}); // 시도를 끊은 뒤 늦게 오는 거절을 처리된 것으로 둔다
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  let onAbort: (() => void) | undefined;
-  const timeout = new Promise<never>((_, reject) => {
-    timer = setTimeout(() => {
-      const error = new ProviderTimeout();
-      attemptStop.abort(error);
-      reject(error);
-    }, timeoutMs);
+  let onAbort!: () => void;
+  const stopped = new Promise<never>((_, reject) => {
     onAbort = () => reject(attemptStop.signal.reason);
-    attemptStop.signal.addEventListener('abort', onAbort, { once: true });
   });
-  timeout.catch(() => {});
-  return Promise.race([next, timeout]).finally(() => {
+  stopped.catch(() => {});
+  attemptStop.signal.addEventListener('abort', onAbort, { once: true });
+  const timer = setTimeout(() => attemptStop.abort(new ProviderTimeout()), timeoutMs);
+  return Promise.race([next, stopped]).finally(() => {
     clearTimeout(timer);
-    if (onAbort) attemptStop.signal.removeEventListener('abort', onAbort);
+    attemptStop.signal.removeEventListener('abort', onAbort);
   });
 }

@@ -135,7 +135,8 @@ export class BillingRepo {
                lease_owner = NULL, lease_expires_at = NULL, updated_at = now()
         WHERE id = ${turnId} AND status = 'generating' ${guard}
         RETURNING user_id, cost`);
-      await this.hooks.afterTurnLocked?.(turnId, by === 'sweeper' ? 'sweeper' : 'owner');
+      const actor = by === 'sweeper' ? 'sweeper' : 'owner';
+      await this.hooks.afterTurnLocked?.(turnId, actor);
       const row = updated.rows[0];
       if (!row) {
         const current = await tx.execute<{ balance: number }>(sql`

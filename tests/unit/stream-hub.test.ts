@@ -51,6 +51,7 @@ describe('StreamHub', () => {
 
   it('forget removes the turn, and finished turns disappear after retainMs', async () => {
     const hub = new StreamHub(20);
+    hub.forget('never-opened');
     hub.open('t1');
     hub.forget('t1');
     expect(hub.subscribe('t1', () => {})).toBeNull();
