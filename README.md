@@ -35,7 +35,7 @@ npm run test:cov                       # 테스트 + 커버리지 100% 관문
 | A1 | `POST /api/turns` | `{user_id, conversation_id, message, idempotency_key, provider_behavior?}` | SSE |
 | A2 | `GET /api/turns/{id}` | | `{turn_id, status, cost, body, failure_reason, refunded}` |
 | A3 | `GET /api/users/{id}/balance` | | `{user_id, balance}` |
-| A4 | `POST /api/users/{id}/credits` | `{amount, idempotency_key}` | `{balance, applied}` |
+| A4 | `POST /api/users/{id}/credits` | `{amount, idempotency_key}` | `{balance, applied}` · 잔액 상한 10억 |
 | A5 | `POST /api/maintenance/sweep` | | `{swept}` |
 | | `GET /api/pricing` | | `{price_per_turn, updated_at}` |
 | | `PUT /api/admin/pricing` | `Authorization: Bearer <ADMIN_TOKEN>`, `{price_per_turn}` | `{price_per_turn, updated_at}` |
@@ -60,6 +60,7 @@ SSE 이벤트:
 | `INSUFFICIENT_BALANCE` | 잔액 < 가격 | 402 `{balance, price_per_turn}` |
 | `NOT_FOUND` | 없는 턴 | 404 |
 | `TURN_IN_PROGRESS` | 같은 대화에 진행 중인 턴 | 409 `{turn_id, balance}` |
+| `BALANCE_LIMIT` | 충전하면 잔액이 10억을 넘음(정수 넘침 방지) | 409 `{balance, max_balance}` |
 | `PROVIDER_FAILED` | 공급사 실패(첫 글자 전은 1회 재시도 후) | SSE, 전액 환불 |
 | `PROVIDER_TIMEOUT` | 다음 글자 10초 무응답 | SSE, 전액 환불 |
 | `TURN_TIMEOUT` | 턴 전체 120초 초과 | SSE, 전액 환불 |
@@ -125,11 +126,12 @@ S4·S5는 `pg_stat_activity`에서 상대가 잠금을 기다리는 것을 확�
 - `INTERNAL_ERROR` 추가(DB 끊김에도 스트림이 끝나게)
 - 가격은 DB(`pricing`)에 두고 관리자 API로 변경. 지갑 잠금 뒤에 읽고, 환불은 그 턴이 낸 `cost`로
 - 충전·정리 API는 테스트용이라 기본으로 열림(`TEST_APIS_OPEN=false`면 관리자 전용)
+- 잔액 상한 10억: 넘는 충전은 409 `BALANCE_LIMIT`. 잔액 컬럼(`integer`) 넘침이 500이 되지 않게
 - 추가 API: `pricing`, `admin/pricing`, `health`, `activity`, `refunded` 필드
 
 ## 6. 테스트
 
-- 147개. 모든 테스트 끝에 **원장 합계 = 잔액**과 턴·원장 짝을 검사합니다.
+- 152개. 모든 테스트 끝에 **원장 합계 = 잔액**과 턴·원장 짝을 검사합니다.
 - `src/server/**` 커버리지 100%(ignore 주석 0개). 커버리지는 실행 여부만 보므로, 핵심 주장은 코드를 일부러 망가뜨려 테스트가 실패하는지 따로 확인했습니다.
 - 롤백: 테스트 DB 트리거로 시작·환불·충전·가격 변경의 마지막 쓰기에서 오류를 내, 앞서 쓴 것까지 모두 되돌아가는지 봅니다([`rollback.test.ts`](tests/integration/rollback.test.ts)).
 - 데드락 0건: 시작·환불 100쌍 동시, 정리 작업 2개 동시.

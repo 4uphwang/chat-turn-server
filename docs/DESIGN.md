@@ -18,7 +18,7 @@ stateDiagram-v2
 - ③ 환불: 공급사 실패·시간 초과·전체 상한(생성 쪽) 또는 임대 만료(정리 작업). `+cost`와 원장 refund를 한 트랜잭션으로 씁니다.
 - 상태는 셋입니다. 접수는 차감과 한 트랜잭션이라 따로 없고, 실패는 언제나 전액 환불이라 `refunded`(사유는 `failure_reason`) 하나로 충분합니다.
 - 끝 상태로 가는 길은 `WHERE status = 'generating'` 조건부 UPDATE뿐이라, 한 턴은 한 번만 끝납니다.
-- DB 제약: 완료면 본문(`turns_completed_has_body`), 환불이면 사유(`turns_refunded_has_reason`), 진행 중이면 임대(`turns_generating_has_lease`)가 있습니다.
+- DB 제약: 완료면 본문(`turns_completed_has_body`), 환불이면 사유(`turns_refunded_has_reason`), 진행 중이면 임대(`turns_generating_has_lease`)가 있습니다. 잔액은 0 이상 10억 이하입니다(`wallets_balance_non_negative`, `wallets_balance_cap`).
 
 ## 2. 어느 단계에서 실패해도 잔액과 원장이 맞는 이유
 

@@ -28,6 +28,7 @@ const ERROR_TEXT: Record<ErrorCode, string> = {
   VALIDATION_FAILED: '입력 오류',
   NOT_FOUND: '없는 턴',
   UNAUTHORIZED: '관리자 토큰이 맞지 않음',
+  BALANCE_LIMIT: '잔액 상한 초과',
 };
 
 const errorText = (code: string) => ERROR_TEXT[code as ErrorCode] ?? code;
@@ -261,7 +262,12 @@ export default function DemoPage() {
         headers: { 'content-type': 'application/json', ...adminHeaders() },
         body: JSON.stringify({ amount: 50, idempotency_key: newKey() }),
       });
-      setNotice(res.ok ? '50코인을 충전했어요.' : res.status === 401 ? LOCKED : '충전하지 못했어요. 사용자 ID를 확인하세요.');
+      setNotice(
+        res.ok ? '50코인을 충전했어요.'
+          : res.status === 401 ? LOCKED
+          : res.status === 409 ? '잔액 상한(10억)을 넘어 충전하지 못했어요.'
+          : '충전하지 못했어요. 사용자 ID를 확인하세요.',
+      );
     } catch {
       setNotice('서버에 닿지 못했어요. 서버가 켜져 있는지 확인하세요.');
     }

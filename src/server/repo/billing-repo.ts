@@ -4,6 +4,7 @@
 import { sql } from 'drizzle-orm';
 import type { TurnFailureReason } from '@/shared/error-codes';
 import type { DbHandle } from '../db/client';
+import { MAX_BALANCE } from '../db/schema';
 import { TURN_COLUMNS, toTurnRecord, type TurnRecord, type TurnRow } from './turn-repo';
 
 /** 테스트가 잠금을 쥔 채 멈추게 하는 자리. 운영에서는 비어 있다. */
@@ -27,31 +28,44 @@ export type StartResult =
   | { kind: 'in_progress'; turnId: string; balance: number }
   | { kind: 'insufficient'; balance: number; pricePerTurn: number };
 
+export { MAX_BALANCE };
+
+/** 충전 결과. over_limit이면 아무것도 쓰지 않았다 */
+export type CreditResult =
+  | { kind: 'credited'; balance: number; applied: boolean }
+  | { kind: 'over_limit'; balance: number };
+
 export class BillingRepo {
   constructor(
     private readonly handle: DbHandle,
     private readonly hooks: BillingHooks = {},
   ) {}
 
-  /** A4: 원장을 먼저 넣고, 들어갔을 때만 잔액을 올린다. 같은 키 동시 요청도 에러 없이 applied:false. */
-  async addCredits(userId: string, amount: number, idempotencyKey: string): Promise<{ balance: number; applied: boolean }> {
-    return this.handle.db.transaction(async (tx) => {
+  /**
+   * A4: 지갑을 잠가 같은 사용자의 충전을 한 줄로 세운 뒤, 같은 키 → 잔액 상한 순으로 확인한다.
+   * 같은 키를 먼저 봐서, 상한에 닿은 뒤 이미 반영된 충전을 다시 보내도 거절이 아니라 applied:false를 받는다.
+   * 동시에 온 같은 키도 잠금 뒤에 확인하므로 한 번만 반영된다. 유니크 인덱스(ledger_credit_key_uq)는 최종 방어다.
+   */
+  async addCredits(userId: string, amount: number, idempotencyKey: string): Promise<CreditResult> {
+    return this.handle.db.transaction(async (tx): Promise<CreditResult> => {
       await tx.execute(sql`INSERT INTO wallets (user_id) VALUES (${userId}) ON CONFLICT (user_id) DO NOTHING`);
-      const inserted = await tx.execute(sql`
+      const wallet = await tx.execute<{ balance: number }>(
+        sql`SELECT balance FROM wallets WHERE user_id = ${userId} FOR UPDATE`,
+      );
+      const balance = wallet.rows[0].balance;
+      const seen = await tx.execute(sql`
+        SELECT 1 FROM ledger_entries
+        WHERE user_id = ${userId} AND entry_type = 'credit' AND idempotency_key = ${idempotencyKey}`);
+      if (seen.rows.length > 0) return { kind: 'credited', balance, applied: false };
+      if (balance + amount > MAX_BALANCE) return { kind: 'over_limit', balance };
+
+      await tx.execute(sql`
         INSERT INTO ledger_entries (user_id, amount, entry_type, idempotency_key)
-        VALUES (${userId}, ${amount}, 'credit', ${idempotencyKey})
-        ON CONFLICT (user_id, idempotency_key) WHERE entry_type = 'credit' DO NOTHING
-        RETURNING id`);
-      if (inserted.rows.length === 0) {
-        const { rows } = await tx.execute<{ balance: number }>(
-          sql`SELECT balance FROM wallets WHERE user_id = ${userId}`,
-        );
-        return { balance: rows[0].balance, applied: false };
-      }
+        VALUES (${userId}, ${amount}, 'credit', ${idempotencyKey})`);
       const { rows } = await tx.execute<{ balance: number }>(sql`
         UPDATE wallets SET balance = balance + ${amount}, updated_at = now()
         WHERE user_id = ${userId} RETURNING balance`);
-      return { balance: rows[0].balance, applied: true };
+      return { kind: 'credited', balance: rows[0].balance, applied: true };
     });
   }
 

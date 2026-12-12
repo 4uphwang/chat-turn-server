@@ -24,6 +24,23 @@ describe('S1 provider disconnect', () => {
     expect(await count(`SELECT count(*) n FROM ledger_entries WHERE entry_type = 'refund'`)).toBe(1);
   });
 
+  it('ⓐ+S2 retrying a refunded turn with the same key: the stored refund comes back, no new debit, no provider call', async () => {
+    await app.postCredits('u1', { amount: 50, idempotency_key: 'c1' });
+    const first = await readSse(await app.postTurn(turnBody('k1', { type: 'disconnect-after-n', n: 5 })));
+    const turnId = first[0].event === 'turn' ? first[0].data.turn_id : '';
+    counter.calls.streams = 0;
+
+    const again = await readSse(await app.postTurn(turnBody('k1', { type: 'ok' })));
+
+    expect(again).toEqual([
+      { event: 'turn', data: { turn_id: turnId, status: 'refunded', cost: 10 } },
+      { event: 'error', data: { turn_id: turnId, code: 'PROVIDER_FAILED', refunded: true, balance: 50 } },
+    ]);
+    expect(counter.calls.streams).toBe(0);
+    expect(await count(`SELECT count(*) n FROM ledger_entries WHERE entry_type = 'debit'`)).toBe(1);
+    expect(await count(`SELECT count(*) n FROM turns`)).toBe(1);
+  });
+
   it('ⓑ first-token failure once: the server retries and the turn completes (D2)', async () => {
     counter.calls.streams = 0;
     await app.postCredits('u1', { amount: 50, idempotency_key: 'c1' });

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { BillingRepo, type StartResult } from '@/server/repo/billing-repo';
+import { BillingRepo, MAX_BALANCE, type StartResult } from '@/server/repo/billing-repo';
 import { TurnRepo } from '@/server/repo/turn-repo';
 import { barrier } from '../helpers/concurrency';
 import { useTestDb } from '../helpers/db';
@@ -30,10 +30,32 @@ describe('billing-repo: credits and turn start', () => {
         return billing.addCredits('u1', 50, 'charge-1');
       }),
     );
-    expect(results.map((r) => r.applied).sort()).toEqual([false, true]);
+    expect(results.map((r) => (r.kind === 'credited' ? r.applied : r.kind)).sort()).toEqual([false, true]);
     expect(results.every((r) => r.balance === 50)).toBe(true);
     expect(await turns.getBalance('u1')).toBe(50);
     expect(await count(`SELECT count(*) n FROM ledger_entries WHERE entry_type = 'credit'`)).toBe(1);
+  });
+
+  it('a charge up to the balance cap is applied; one coin more is refused and writes nothing', async () => {
+    expect(MAX_BALANCE).toBe(1_000_000_000);
+    // 상한 바로 아래까지는 원장과 잔액을 함께 넣어 둔다(원장 합계 = 잔액 유지)
+    await billing.addCredits('u1', 1, 'seed');
+    await handle.pool.query(`UPDATE wallets SET balance = $1 WHERE user_id = 'u1'`, [MAX_BALANCE - 10]);
+    await handle.pool.query(`UPDATE ledger_entries SET amount = $1 WHERE idempotency_key = 'seed'`, [MAX_BALANCE - 10]);
+
+    expect(await billing.addCredits('u1', 11, 'over')).toEqual({ kind: 'over_limit', balance: MAX_BALANCE - 10 });
+    expect(await count(`SELECT count(*) n FROM ledger_entries WHERE idempotency_key = 'over'`)).toBe(0);
+    expect(await billing.addCredits('u1', 10, 'fill')).toEqual({ kind: 'credited', balance: MAX_BALANCE, applied: true });
+    // 이미 반영된 키를 다시 보내면 상한이 아니라 "이미 반영됨"으로 답한다
+    expect(await billing.addCredits('u1', 10, 'fill')).toEqual({ kind: 'credited', balance: MAX_BALANCE, applied: false });
+  });
+
+  it('keys belong to one user: two users with the same key each get their own turn and debit, and so do their charges', async () => {
+    for (const u of ['u1', 'u2']) expect(await billing.addCredits(u, 50, 'same-key')).toEqual({ kind: 'credited', balance: 50, applied: true });
+    const [a, b] = [await start('u1', 'k1'), await start('u2', 'k1')];
+    if (a.kind !== 'started' || b.kind !== 'started') throw new Error(`expected started, got ${a.kind}/${b.kind}`);
+    expect(a.turn.id).not.toBe(b.turn.id);
+    expect([await turns.getBalance('u1'), await turns.getBalance('u2')]).toEqual([40, 40]);
   });
 
   it('debitAndStartTurn with the same key x5 concurrently debits once (C1)', async () => {

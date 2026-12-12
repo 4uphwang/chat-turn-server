@@ -9,6 +9,8 @@ export const ErrorCode = {
   PROVIDER_TIMEOUT: 'PROVIDER_TIMEOUT',
   TURN_TIMEOUT: 'TURN_TIMEOUT',
   LEASE_EXPIRED: 'LEASE_EXPIRED',
+  /** 충전하면 잔액 상한을 넘음. 409, 충전 안 됨 */
+  BALANCE_LIMIT: 'BALANCE_LIMIT',
   /** 같은 대화에 아직 답을 만드는 중인 턴이 있음. 409, 차감 없음 */
   TURN_IN_PROGRESS: 'TURN_IN_PROGRESS',
   /** 턴을 끝내기 전에 예상 못 한 서버 오류(DB 끊김 등). 환불은 아직 안 됨(refunded:false), 진행 중인 턴은 임대가 끝나면 정리 작업이 환불한다 */

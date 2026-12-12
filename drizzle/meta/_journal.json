@@ -29,6 +29,13 @@
       "when": 1797075475630,
       "tag": "0003_refunded_has_reason",
       "breakpoints": true
+    },
+    {
+      "idx": 4,
+      "version": "7",
+      "when": 1797077543506,
+      "tag": "0004_balance_cap",
+      "breakpoints": true
     }
   ]
 }

@@ -71,7 +71,7 @@ describe('a money transaction that fails midway leaves nothing behind', () => {
 
     await restore();
     restore = undefined;
-    expect(await billing.addCredits('u1', 50, 'charge-1')).toEqual({ balance: 60, applied: true });
+    expect(await billing.addCredits('u1', 50, 'charge-1')).toEqual({ kind: 'credited', balance: 60, applied: true });
   });
 
   it('price change: if the change record fails, the price stays as it was', async () => {

@@ -32,6 +32,16 @@ describe('API validation and edges', () => {
     });
   });
 
+  it('credits past the balance cap → 409 BALANCE_LIMIT with the balance and the cap, and no money moves', async () => {
+    await app.postCredits('u1', { amount: 1, idempotency_key: 'seed' });
+    await app.pool.query(`UPDATE wallets SET balance = 999999999 WHERE user_id = 'u1'`);
+    await app.pool.query(`UPDATE ledger_entries SET amount = 999999999 WHERE idempotency_key = 'seed'`);
+    const res = await app.postCredits('u1', { amount: 2, idempotency_key: 'c2' });
+    expect(res.status).toBe(409);
+    expect(await res.json()).toMatchObject({ code: 'BALANCE_LIMIT', balance: 999_999_999, max_balance: 1_000_000_000 });
+    expect(await count(`SELECT count(*) n FROM ledger_entries`)).toBe(1);
+  });
+
   it.each([
     ['empty message', { ...turnBody('k1'), message: '' }],
     ['message too long', { ...turnBody('k1'), message: 'a'.repeat(4001) }],

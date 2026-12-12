@@ -1,0 +1,1 @@
+ALTER TABLE "wallets" ADD CONSTRAINT "wallets_balance_cap" CHECK ("wallets"."balance" <= 1000000000);

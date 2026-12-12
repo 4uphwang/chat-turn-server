@@ -12,6 +12,14 @@ describe('schema constraints', () => {
     ).rejects.toThrow(/wallets_balance_non_negative/);
   });
 
+  it('rejects a balance over the cap, so an int column never overflows (잔액 상한 최종 방어)', async () => {
+    await pool.query(`INSERT INTO wallets (user_id, balance) VALUES ('u1', 1000000000)`);
+    await expect(
+      pool.query(`UPDATE wallets SET balance = balance + 1 WHERE user_id = 'u1'`),
+    ).rejects.toThrow(/wallets_balance_cap/);
+    await pool.query(`DELETE FROM wallets`);
+  });
+
   it('allows only one refund row per turn (C3 최종 방어)', async () => {
     await pool.query(`INSERT INTO wallets (user_id, balance) VALUES ('u1', 10)`);
     const {

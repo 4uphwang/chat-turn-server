@@ -12,6 +12,9 @@ import {
   uuid,
 } from 'drizzle-orm/pg-core';
 
+/** 잔액 상한. integer(약 21억) 넘침을 막는다. 충전이 이 값을 넘기면 거절한다 */
+export const MAX_BALANCE = 1_000_000_000;
+
 export const wallets = pgTable(
   'wallets',
   {
@@ -22,6 +25,8 @@ export const wallets = pgTable(
   (t) => [
     // C2 최종 방어: 잔액은 어떤 경우에도 음수가 될 수 없다.
     check('wallets_balance_non_negative', sql`${t.balance} >= 0`),
+    // 최종 방어: 잔액 상한. 충전 코드가 먼저 거절하고, 여기까지 오면 트랜잭션이 통째로 롤백된다.
+    check('wallets_balance_cap', sql`${t.balance} <= 1000000000`),
   ],
 );
 

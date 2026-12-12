@@ -4,6 +4,7 @@ import { getContainer } from '@/server/container';
 import { canUseTestApi } from '@/server/http/admin-auth';
 import { jsonError, withJsonErrors } from '@/server/http/sse-writer';
 import { isValidId, parseCredits, readJson } from '@/server/http/validate';
+import { MAX_BALANCE } from '@/server/repo/billing-repo';
 import { ErrorCode } from '@/shared/error-codes';
 
 export const runtime = 'nodejs';
@@ -19,5 +20,11 @@ export const POST = withJsonErrors(async (request: Request, { params }: { params
   const parsed = parseCredits(await readJson(request));
   if (!parsed.ok) return jsonError(400, ErrorCode.VALIDATION_FAILED, parsed.error);
   const result = await container.creditService.addCredits(userId, parsed.value.amount, parsed.value.idempotencyKey);
-  return Response.json(result);
+  if (result.kind === 'over_limit') {
+    return jsonError(409, ErrorCode.BALANCE_LIMIT, `balance can not exceed ${MAX_BALANCE}`, {
+      balance: result.balance,
+      max_balance: MAX_BALANCE,
+    });
+  }
+  return Response.json({ balance: result.balance, applied: result.applied });
 });
