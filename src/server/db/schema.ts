@@ -1,0 +1,94 @@
+import { sql } from 'drizzle-orm';
+import {
+  check,
+  index,
+  integer,
+  pgTable,
+  text,
+  timestamp,
+  unique,
+  uniqueIndex,
+  uuid,
+} from 'drizzle-orm/pg-core';
+
+export const wallets = pgTable(
+  'wallets',
+  {
+    userId: text('user_id').primaryKey(),
+    balance: integer('balance').notNull().default(0),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [
+    // C2 최종 방어: 잔액은 어떤 경우에도 음수가 될 수 없다.
+    check('wallets_balance_non_negative', sql`${t.balance} >= 0`),
+  ],
+);
+
+export const turns = pgTable(
+  'turns',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    userId: text('user_id')
+      .notNull()
+      .references(() => wallets.userId),
+    conversationId: text('conversation_id').notNull(),
+    idempotencyKey: text('idempotency_key').notNull(),
+    status: text('status', { enum: ['generating', 'completed', 'refunded'] }).notNull(),
+    cost: integer('cost').notNull(),
+    body: text('body'),
+    failureReason: text('failure_reason'),
+    leaseOwner: text('lease_owner'),
+    leaseExpiresAt: timestamp('lease_expires_at', { withTimezone: true }),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [
+    // C1: 같은 사용자의 같은 키로는 턴이 하나만 생긴다.
+    unique('turns_user_key_uq').on(t.userId, t.idempotencyKey),
+    check('turns_status_valid', sql`${t.status} IN ('generating','completed','refunded')`),
+    check('turns_cost_positive', sql`${t.cost} > 0`),
+    check('turns_completed_has_body', sql`${t.status} <> 'completed' OR ${t.body} IS NOT NULL`),
+    check(
+      'turns_generating_has_lease',
+      sql`${t.status} <> 'generating' OR ${t.leaseExpiresAt} IS NOT NULL`,
+    ),
+    // 정리 작업이 임대 끝난 턴을 고를 때 쓴다.
+    index('turns_stale_idx').on(t.leaseExpiresAt).where(sql`${t.status} = 'generating'`),
+  ],
+);
+
+export const ledgerEntries = pgTable(
+  'ledger_entries',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    userId: text('user_id')
+      .notNull()
+      .references(() => wallets.userId),
+    amount: integer('amount').notNull(),
+    entryType: text('entry_type', { enum: ['credit', 'debit', 'refund'] }).notNull(),
+    turnId: uuid('turn_id').references(() => turns.id),
+    idempotencyKey: text('idempotency_key'),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [
+    check('ledger_entry_type_valid', sql`${t.entryType} IN ('credit','debit','refund')`),
+    // 부호 규칙: 차감만 음수다.
+    check('ledger_sign_rule', sql`(${t.entryType} = 'debit') = (${t.amount} < 0)`),
+    check('ledger_credit_has_no_turn', sql`(${t.entryType} = 'credit') = (${t.turnId} IS NULL)`),
+    check(
+      'ledger_credit_has_key',
+      sql`(${t.entryType} = 'credit') = (${t.idempotencyKey} IS NOT NULL)`,
+    ),
+    // A4: 같은 키 충전은 한 번만 들어간다.
+    uniqueIndex('ledger_credit_key_uq')
+      .on(t.userId, t.idempotencyKey)
+      .where(sql`${t.entryType} = 'credit'`),
+    // 턴당 차감 한 줄.
+    uniqueIndex('ledger_debit_turn_uq').on(t.turnId).where(sql`${t.entryType} = 'debit'`),
+    // C3: 턴당 환불 한 줄. 두 곳이 동시에 환불해도 두 번째 INSERT가 실패한다.
+    uniqueIndex('ledger_refund_turn_uq').on(t.turnId).where(sql`${t.entryType} = 'refund'`),
+  ],
+);
+
+export type TurnRow = typeof turns.$inferSelect;
+export type LedgerEntryRow = typeof ledgerEntries.$inferSelect;

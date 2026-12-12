@@ -1,0 +1,37 @@
+import { afterAll, afterEach, beforeEach } from 'vitest';
+import { createDb, type DbHandle } from '@/server/db/client';
+
+/** 사용자별 원장 합계와 잔액이 다른 사용자 목록 (C5). 0행이어야 한다. */
+export const LEDGER_MISMATCH_SQL = `
+  SELECT COALESCE(w.user_id, l.user_id) AS user_id,
+         COALESCE(w.balance, 0) AS balance,
+         COALESCE(l.total, 0)::int AS ledger_total
+  FROM wallets w
+  FULL OUTER JOIN (SELECT user_id, SUM(amount) AS total FROM ledger_entries GROUP BY user_id) l
+    USING (user_id)
+  WHERE COALESCE(w.balance, 0) <> COALESCE(l.total, 0)`;
+
+export async function resetDb(handle: DbHandle): Promise<void> {
+  await handle.pool.query('TRUNCATE ledger_entries, turns, wallets');
+}
+
+export async function assertLedgerMatchesBalance(handle: DbHandle): Promise<void> {
+  const { rows } = await handle.pool.query(LEDGER_MISMATCH_SQL);
+  if (rows.length > 0) {
+    throw new Error(`C5 위반: 원장 합계 ≠ 잔액 ${JSON.stringify(rows)}`);
+  }
+}
+
+/**
+ * DB를 쓰는 테스트 파일에서 부른다.
+ * 각 테스트 앞: 표를 비운다. 각 테스트 뒤: 원장 합계 = 잔액을 검사한다(C5).
+ */
+export function useTestDb(): DbHandle {
+  const url = process.env.DATABASE_URL;
+  if (!url) throw new Error('DATABASE_URL is not set (vitest.config.ts)');
+  const handle = createDb(url);
+  beforeEach(() => resetDb(handle));
+  afterEach(() => assertLedgerMatchesBalance(handle));
+  afterAll(() => handle.pool.end());
+  return handle;
+}
