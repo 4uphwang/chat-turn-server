@@ -1,6 +1,7 @@
 // POST /turns와 GET /turns/{id}의 흐름. 새 턴이면 차감 → 구독 → 생성 시작, 같은 키면 기존 턴을 이어 준다 (C1, S2).
 import { randomUUID } from 'node:crypto';
 import type { ProviderBehavior, SseEvent, TurnView } from '@/shared/api-types';
+import { ErrorCode } from '@/shared/error-codes';
 import type { AppConfig } from '../config';
 import type { StreamHub } from '../generation/stream-hub';
 import type { TurnGenerator } from '../generation/turn-generator';
@@ -65,7 +66,7 @@ export class TurnService {
     return turn ? toView(turn) : null;
   }
 
-  /** 같은 키 재요청 (PLAN 5장 표) */
+  /** 같은 키 재요청: 진행 중이면 이어 받고, 끝났으면 저장된 결과를 돌려준다 */
   private resume(turn: TurnRecord): AsyncIterable<SseEvent> {
     if (turn.status === 'generating') return this.follow(turn);
     const queue = new EventQueue();
@@ -100,12 +101,21 @@ export class TurnService {
     return queue;
   }
 
-  /** 허브가 없는 진행 중 턴: 최대 LEASE_MS 동안 DB를 본다. 그래도 안 끝나면 turn만 보내고 닫는다(정리 작업이 곧 환불). */
+  /**
+   * 허브가 없는 진행 중 턴(재시작 직후, 또는 다른 서버가 만드는 중): DB를 폴링한다.
+   * 임대 한 번 분량마다 정리 작업과 같은 조건(임대 만료를 UPDATE 안에서 다시 확인)으로 환불을 시도한다.
+   * 만든 서버가 죽었으면 여기서 환불되고 error로 끝난다. 살아서 연장 중이면 환불되지 않으니 끝날 때까지 계속 본다.
+   * 그래서 스트림은 언제나 done 또는 error로 끝난다(전체 상한 MAX_TURN_MS가 기다림의 끝을 보장).
+   */
   private async pollUntilFinished(queue: EventQueue, turnId: string, isClosed: () => boolean): Promise<void> {
-    const deadline = Date.now() + this.d.config.leaseMs;
+    let deadline = Date.now() + this.d.config.leaseMs;
     for (;;) {
       await sleep(POLL_MS);
-      if (isClosed() || Date.now() >= deadline) return queue.end();
+      if (isClosed()) return queue.end();
+      if (Date.now() >= deadline) {
+        await this.d.billing.refundTurn(turnId, ErrorCode.LEASE_EXPIRED, 'sweeper');
+        deadline = Date.now() + this.d.config.leaseMs;
+      }
       const turn = await this.d.turns.getTurn(turnId);
       if (turn && turn.status !== 'generating') return this.pushFinished(queue, turn, false);
     }

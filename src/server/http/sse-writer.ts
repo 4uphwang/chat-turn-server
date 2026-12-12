@@ -1,4 +1,5 @@
 import type { SseEvent } from '@/shared/api-types';
+import { ErrorCode } from '@/shared/error-codes';
 
 export const SSE_HEADERS = {
   'Content-Type': 'text/event-stream; charset=utf-8',
@@ -34,4 +35,19 @@ export function toSseResponse(events: AsyncIterable<SseEvent>, signal: AbortSign
 
 export function jsonError(status: number, code: string, message: string, extra: Record<string, unknown> = {}): Response {
   return Response.json({ code, message, ...extra }, { status });
+}
+
+/**
+ * 라우트에서 예상 못 한 오류(DB 끊김 등)는 JSON 500 INTERNAL_ERROR로 답한다(빈 500이 아니라).
+ * 돈은 트랜잭션 안에서만 움직이니, 트랜잭션에서 난 오류면 롤백되어 움직인 돈이 없다.
+ */
+export function withJsonErrors<A extends unknown[]>(handler: (...args: A) => Promise<Response>) {
+  return async (...args: A): Promise<Response> => {
+    try {
+      return await handler(...args);
+    } catch (error) {
+      console.error('[api] unexpected error', error);
+      return jsonError(500, ErrorCode.INTERNAL_ERROR, 'unexpected server error');
+    }
+  };
 }

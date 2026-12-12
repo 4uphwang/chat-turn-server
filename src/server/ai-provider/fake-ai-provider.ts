@@ -1,4 +1,4 @@
-// 가짜 AI 공급사 (P1~P5). 실제 LLM은 부르지 않는다.
+// 가짜 AI 공급사 (과제가 요구한 다섯 가지 동작). 실제 LLM은 부르지 않는다.
 import type { ProviderBehavior } from '@/shared/api-types';
 import { ProviderError, type AiProvider } from './ai-provider';
 

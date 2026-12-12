@@ -1,13 +1,13 @@
 // A1 POST /api/turns → SSE: turn → delta… → done | error
 import { getContainer } from '@/server/container';
-import { jsonError, toSseResponse } from '@/server/http/sse-writer';
+import { jsonError, toSseResponse, withJsonErrors } from '@/server/http/sse-writer';
 import { parseStartTurn, readJson } from '@/server/http/validate';
 import { ErrorCode } from '@/shared/error-codes';
 
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
 
-export async function POST(request: Request): Promise<Response> {
+export const POST = withJsonErrors(async (request: Request): Promise<Response> => {
   const parsed = parseStartTurn(await readJson(request));
   if (!parsed.ok) return jsonError(400, ErrorCode.VALIDATION_FAILED, parsed.error);
   const result = await getContainer().turnService.start(parsed.value);
@@ -23,4 +23,4 @@ export async function POST(request: Request): Promise<Response> {
     });
   }
   return toSseResponse(result.events, request.signal);
-}
+});

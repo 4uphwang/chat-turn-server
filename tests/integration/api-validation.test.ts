@@ -1,5 +1,5 @@
-// 잘못된 입력은 400으로 막고 돈은 움직이지 않는다. 모르는 턴은 404. (Review Focus 1, 2, 5)
-import { describe, expect, it } from 'vitest';
+// 잘못된 입력은 400으로 막고 돈은 움직이지 않는다. 모르는 턴은 404. 예상 못 한 오류는 JSON 500.
+import { describe, expect, it, vi } from 'vitest';
 import { turnBody, useTestApp } from '../helpers/app';
 import { readSse } from '../helpers/sse';
 
@@ -100,5 +100,28 @@ describe('API validation and edges', () => {
     expect(await second.json()).toMatchObject({ code: 'TURN_IN_PROGRESS', turn_id: turnId, balance: 40 });
     // 앞 턴이 끝나면 다음 턴을 보낼 수 있다
     expect((await app.postTurn(turnBody('k3'))).status).toBe(200);
+  });
+
+  it('an unexpected database error answers JSON 500 INTERNAL_ERROR on every route, and no money moves', async () => {
+    const { billing, turns } = app.container();
+    const down = async () => {
+      throw new Error('db down');
+    };
+    const saved = { start: billing.debitAndStartTurn, stale: turns.findStaleTurnIds, balance: turns.getBalance };
+    billing.debitAndStartTurn = down;
+    turns.findStaleTurnIds = down;
+    turns.getBalance = down;
+    const silence = vi.spyOn(console, 'error').mockImplementation(() => {});
+    try {
+      for (const res of [await app.postTurn(turnBody('k1')), await app.postSweep(), await app.getBalance('u1')]) {
+        expect(res.status).toBe(500);
+        expect(await res.json()).toEqual({ code: 'INTERNAL_ERROR', message: 'unexpected server error' });
+      }
+    } finally {
+      silence.mockRestore();
+      Object.assign(billing, { debitAndStartTurn: saved.start });
+      Object.assign(turns, { findStaleTurnIds: saved.stale, getBalance: saved.balance });
+    }
+    expect(await count(`SELECT count(*) n FROM ledger_entries`)).toBe(0);
   });
 });

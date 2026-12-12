@@ -65,10 +65,11 @@ export class TurnGenerator {
     const { billing, turns, hub, config } = this.deps;
     const { turnId, userId, owner } = job;
     const stop = new AbortController();
+    const balanceOrNull = () => turns.getBalance(userId).catch(() => null);
     let heartbeatInFlight: Promise<void> = Promise.resolve();
 
-    // 다운: 연장을 끄고, 공급사를 끊고, 이후 DB 쓰기를 하지 않고, 메모리(허브)에서도 사라진다.
-    // 다운 지점은 공급사 스트림 밖(시작 직후, 완료 앞뒤)이라 끊을 스트림은 없고, 연장만 끈다.
+    // 다운 흉내(테스트용): 연장을 끄고, 이후 DB 쓰기를 하지 않고, 메모리(허브)에서도 사라진다.
+    // 다운 지점은 공급사 스트림 밖(시작 직후, 완료 앞뒤)이라 끊을 공급사 스트림은 없다.
     const crash = () => {
       stop.abort();
       hub.forget(turnId);
@@ -96,7 +97,7 @@ export class TurnGenerator {
         const completed = await billing.completeTurn(turnId, owner, outcome.body);
         if (crashAt === 'after-complete') return crash();
         // 여기부터는 턴의 끝이 이미 DB에 정해졌다. 잔액을 못 읽어도 결과(완료·환불)는 그대로 알린다.
-        const balance = await turns.getBalance(userId).catch(() => null);
+        const balance = await balanceOrNull();
         hub.publish(
           turnId,
           completed
@@ -108,12 +109,13 @@ export class TurnGenerator {
 
       if (outcome.code === ErrorCode.LEASE_EXPIRED) {
         // 다른 쪽(정리 작업)이 이미 환불했다. 여기서는 돈을 건드리지 않는다.
-        hub.publish(turnId, errorEvent(turnId, outcome.code, true, await turns.getBalance(userId)));
+        hub.publish(turnId, errorEvent(turnId, outcome.code, true, await balanceOrNull()));
         return;
       }
       // D2: 서비스 쪽 실패는 전액 환불
-      const { balance } = await billing.refundTurn(turnId, outcome.code, { owner });
-      hub.publish(turnId, errorEvent(turnId, outcome.code, true, balance));
+      const { refunded, balance } = await billing.refundTurn(turnId, outcome.code, { owner });
+      // 0행이면 정리 작업이 먼저 임대 만료로 환불했다. 환불은 이미 됐고, 사유는 DB에 남은 것과 같게 알린다.
+      hub.publish(turnId, errorEvent(turnId, refunded ? outcome.code : ErrorCode.LEASE_EXPIRED, true, balance));
     } finally {
       clearInterval(heartbeat);
       clearTimeout(cap);

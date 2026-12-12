@@ -11,7 +11,7 @@ export const LEDGER_MISMATCH_SQL = `
     USING (user_id)
   WHERE COALESCE(w.balance, 0) <> COALESCE(l.total, 0)`;
 
-/** 차감 없는 턴, 또는 환불 상태와 환불 줄이 안 맞는 턴 (18.3). 0행이어야 한다. */
+/** 차감 없는 턴, 또는 환불 상태와 환불 줄이 안 맞는 턴. 0행이어야 한다. */
 export const TURN_INVARIANT_SQL = `
   SELECT t.id FROM turns t
   LEFT JOIN ledger_entries d ON d.turn_id = t.id AND d.entry_type = 'debit'

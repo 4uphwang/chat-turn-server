@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { BillingRepo } from '@/server/repo/billing-repo';
 import { TurnRepo } from '@/server/repo/turn-repo';
 import { sweepStaleTurns } from '@/server/services/stale-turn-sweeper';
@@ -27,5 +27,31 @@ describe('stale-turn-sweeper', () => {
     // 원장 검사를 위해 남은 하나도 닫는다
     const live = await turns.findTurnByKey('u1', 'live');
     await billing.refundTurn(live!.id, 'PROVIDER_FAILED', { owner: 'g' });
+  });
+
+  it('one turn that fails to refund does not stop the rest of the round; it is retried next round', async () => {
+    await billing.addCredits('u1', 50, 'c-u1');
+    const ids: string[] = [];
+    for (const key of ['k1', 'k2', 'k3']) {
+      const r = await billing.debitAndStartTurn({ userId: 'u1', conversationId: key, idempotencyKey: key, price: 10, owner: 'g', leaseMs: 1 });
+      if (r.kind === 'started') ids.push(r.turn.id);
+    }
+    await new Promise((r) => setTimeout(r, 10));
+    const [broken] = await turns.findStaleTurnIds(1); // 가장 오래된 턴이 맨 앞
+    class OneBroken extends BillingRepo {
+      override async refundTurn(turnId: string, ...rest: Parameters<BillingRepo['refundTurn']> extends [string, ...infer R] ? R : never) {
+        if (turnId === broken) throw new Error('db hiccup');
+        return super.refundTurn(turnId, ...rest);
+      }
+    }
+    const silence = vi.spyOn(console, 'error').mockImplementation(() => {});
+    try {
+      expect(await sweepStaleTurns({ billing: new OneBroken(handle), turns })).toBe(2);
+    } finally {
+      silence.mockRestore();
+    }
+    expect((await turns.getTurn(broken))?.status).toBe('generating');
+    expect(await sweepStaleTurns({ billing, turns })).toBe(1);
+    expect(ids).toHaveLength(3);
   });
 });

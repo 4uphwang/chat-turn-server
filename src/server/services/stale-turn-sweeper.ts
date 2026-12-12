@@ -7,8 +7,13 @@ import type { TurnRepo } from '../repo/turn-repo';
 export async function sweepStaleTurns(d: { billing: BillingRepo; turns: TurnRepo }, limit = 100): Promise<number> {
   let swept = 0;
   for (const turnId of await d.turns.findStaleTurnIds(limit)) {
-    const { refunded } = await d.billing.refundTurn(turnId, 'LEASE_EXPIRED', 'sweeper');
-    if (refunded) swept += 1;
+    try {
+      const { refunded } = await d.billing.refundTurn(turnId, 'LEASE_EXPIRED', 'sweeper');
+      if (refunded) swept += 1;
+    } catch (error) {
+      // 한 턴의 오류가 이번 회차의 나머지 턴을 막지 않게 한다. 실패한 턴은 그대로 남아 다음 회차에 다시 시도된다.
+      console.error(`[sweeper] could not close turn ${turnId}`, error);
+    }
   }
   return swept;
 }

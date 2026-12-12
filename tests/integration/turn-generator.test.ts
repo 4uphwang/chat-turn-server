@@ -7,6 +7,7 @@ import { TurnGenerator } from '@/server/generation/turn-generator';
 import { BillingRepo } from '@/server/repo/billing-repo';
 import { TurnRepo } from '@/server/repo/turn-repo';
 import type { ProviderBehavior, SseEvent } from '@/shared/api-types';
+import type { ErrorCode } from '@/shared/error-codes';
 import { useTestDb } from '../helpers/db';
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
@@ -234,5 +235,36 @@ describe('TurnGenerator', () => {
     await generator.drain();
     expect((await turns.getTurn(id))?.status).toBe('completed');
     expect(last(events)).toEqual({ event: 'done', data: { turn_id: id, status: 'completed', balance: null } });
+  });
+
+  it('the sweeper refunds first while the provider fails: the stream reports LEASE_EXPIRED, matching the database', async () => {
+    class SweptFirst extends BillingRepo {
+      override async refundTurn(turnId: string, reason: ErrorCode, by: { owner: string } | 'sweeper') {
+        if (by !== 'sweeper') {
+          await handle.pool.query(`UPDATE turns SET lease_expires_at = now() - interval '1 second' WHERE id = $1`, [turnId]);
+          await super.refundTurn(turnId, 'LEASE_EXPIRED', 'sweeper');
+        }
+        return super.refundTurn(turnId, reason, by);
+      }
+    }
+    const { generator, run } = setup(testConfig, new SweptFirst(handle));
+    const { id, events } = await run({ type: 'disconnect-after-n', n: 3 });
+    await generator.drain();
+    expect(await turns.getTurn(id)).toMatchObject({ status: 'refunded', failureReason: 'LEASE_EXPIRED' });
+    expect(last(events)).toEqual({ event: 'error', data: { turn_id: id, code: 'LEASE_EXPIRED', refunded: true, balance: 50 } });
+  });
+
+  it('lease lost and the balance can not be read: the refund is still reported, with balance null', async () => {
+    class BalanceDown extends TurnRepo {
+      override async getBalance(): Promise<number> {
+        throw new Error('db down');
+      }
+    }
+    const { generator, billing, run } = setup(testConfig, new BillingRepo(handle), new BalanceDown(handle));
+    const { id, events } = await run({ type: 'slow' });
+    await sleep(50);
+    await billing.refundTurn(id, 'LEASE_EXPIRED', { owner: 'g1' });
+    await generator.drain();
+    expect(last(events)).toEqual({ event: 'error', data: { turn_id: id, code: 'LEASE_EXPIRED', refunded: true, balance: null } });
   });
 });

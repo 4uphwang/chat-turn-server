@@ -1,4 +1,4 @@
-// 입력 규칙 (PLAN 5장). 어기면 400 VALIDATION_FAILED, 돈은 움직이지 않는다.
+// 입력 규칙. 어기면 400 VALIDATION_FAILED, 돈은 움직이지 않는다.
 import type { ProviderBehavior } from '@/shared/api-types';
 import type { StartTurnInput } from '../services/turn-service';
 

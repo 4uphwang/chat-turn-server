@@ -67,18 +67,37 @@ describe('S2 client retry', () => {
     expect(retry.at(-1)).toMatchObject({ event: 'error', data: { code: 'LEASE_EXPIRED', refunded: true, balance: 50 } });
   });
 
-  it('a retry for a turn nobody finishes stops waiting after one lease with only the turn event', async () => {
+  it('a retry for a turn whose server died ends with the refund error once the lease runs out, not a bare turn event', async () => {
     await app.postCredits('u1', { amount: 50, idempotency_key: 'c1' });
     app.container().generator.crashNextTurns('after-start');
     const first = await readSse(await app.postTurn(turnBody('k4')));
-    const retry = await readSse(await app.postTurn(turnBody('k4')));
-    expect(retry).toEqual([first[0]]);
-    // 기다리는 도중 다시 끊어도(앱 종료) 바로 정리된다
+    // 기다리는 도중 끊어도(앱 종료) 바로 정리되고, 돈은 움직이지 않는다
     const abort = new AbortController();
     const left = await readSse(await app.postTurn(turnBody('k4'), abort.signal), { abort, stopWhen: (e) => e.length >= 1 });
     expect(left).toEqual([first[0]]);
-    // 임대가 끝났으니 정리 작업이 환불한다
-    expect(await app.container().sweep()).toBe(1);
+    // 끝까지 기다리면: 임대가 끝난 순간 정리 작업과 같은 조건으로 환불하고 error로 끝난다
+    const retry = await readSse(await app.postTurn(turnBody('k4')));
+    expect(retry[0]).toEqual(first[0]);
+    expect(retry.at(-1)).toMatchObject({ event: 'error', data: { code: 'LEASE_EXPIRED', refunded: true, balance: 50 } });
+    expect(await app.container().sweep()).toBe(0);
+  });
+
+  it('a retry for a turn another live server keeps extending waits past one lease and ends with done', async () => {
+    await app.postCredits('u1', { amount: 50, idempotency_key: 'c1' });
+    const { billing, config } = app.container();
+    app.container().generator.crashNextTurns('after-start');
+    const first = await readSse(await app.postTurn(turnBody('k7')));
+    const turnId = turnIdOf(first)!;
+    const owner = (await app.pool.query('SELECT lease_owner FROM turns WHERE id = $1', [turnId])).rows[0].lease_owner;
+    // 다른 서버가 살아서 연장하다가 임대 세 번 분량 뒤에 완료한다
+    const keepAlive = setInterval(() => void billing.extendLease(turnId, owner, config.leaseMs), config.heartbeatMs);
+    setTimeout(() => {
+      clearInterval(keepAlive);
+      void billing.completeTurn(turnId, owner, 'from another server');
+    }, config.leaseMs * 3);
+    const retry = await readSse(await app.postTurn(turnBody('k7')));
+    expect(retry.at(-1)).toMatchObject({ event: 'done', data: { turn_id: turnId, balance: 40 } });
+    expect(deltaText(retry)).toBe('from another server');
   });
 
   it('a retry after an unexpected server error replays the final error from memory', async () => {
