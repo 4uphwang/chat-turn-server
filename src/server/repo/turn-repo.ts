@@ -1,6 +1,7 @@
 // 턴과 잔액 읽기. 돈을 움직이지 않는 조회만 있다.
 import { sql } from 'drizzle-orm';
 import type { ErrorCode } from '@/shared/error-codes';
+import type { ActivityView } from '@/shared/api-types';
 import type { TurnStatus } from '@/shared/turn-status';
 import type { DbHandle } from '../db/client';
 
@@ -80,5 +81,37 @@ export class TurnRepo {
           ORDER BY lease_expires_at LIMIT ${limit}`,
     );
     return rows.map((r) => r.id);
+  }
+
+  /**
+   * 데모 화면용: 잔액, 원장 전체 합계, 최근 원장·턴 (새것부터).
+   * 시각은 ISO 8601 문자열로 돌려준다.
+   * 잔액과 합계는 한 문장이라 같은 스냅샷에서 읽혀, 동시에 차감이 일어나도 둘이 어긋나 보이지 않는다.
+   */
+  async getActivity(userId: string, limit = 50): Promise<ActivityView> {
+    const [sum, entries, turns] = await Promise.all([
+      this.handle.db.execute<{ balance: number | null; ledger_sum: number }>(sql`
+        SELECT (SELECT balance FROM wallets WHERE user_id = ${userId}) AS balance,
+               COALESCE((SELECT sum(amount) FROM ledger_entries WHERE user_id = ${userId}), 0)::int AS ledger_sum`),
+      this.handle.db.execute<ActivityView['entries'][number]>(sql`
+        SELECT id, amount, entry_type, turn_id, to_json(created_at) #>> '{}' AS created_at FROM ledger_entries
+        WHERE user_id = ${userId} ORDER BY created_at DESC, id LIMIT ${limit}`),
+      this.handle.db.execute<{ id: string; status: TurnStatus; cost: number; failure_reason: ErrorCode | null; created_at: string }>(sql`
+        SELECT id, status, cost, failure_reason, to_json(created_at) #>> '{}' AS created_at FROM turns
+        WHERE user_id = ${userId} ORDER BY created_at DESC, id LIMIT ${limit}`),
+    ]);
+    return {
+      user_id: userId,
+      balance: sum.rows[0].balance ?? 0,
+      ledger_sum: sum.rows[0].ledger_sum,
+      entries: entries.rows,
+      turns: turns.rows.map((t) => ({
+        turn_id: t.id,
+        status: t.status,
+        cost: t.cost,
+        failure_reason: t.failure_reason,
+        created_at: t.created_at,
+      })),
+    };
   }
 }

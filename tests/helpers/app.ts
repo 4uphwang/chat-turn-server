@@ -11,6 +11,7 @@ import * as turnByIdRoute from '@/app/api/turns/[turnId]/route';
 import * as balanceRoute from '@/app/api/users/[userId]/balance/route';
 import * as creditsRoute from '@/app/api/users/[userId]/credits/route';
 import * as sweepRoute from '@/app/api/maintenance/sweep/route';
+import * as activityRoute from '@/app/api/users/[userId]/activity/route';
 import { assertLedgerMatchesBalance, resetDb } from './db';
 
 const BASE = 'http://test.local';
@@ -78,6 +79,8 @@ export function useTestApp(
       boot();
     },
     postSweep: () => sweepRoute.POST(),
+    getActivity: (userId: string) =>
+      activityRoute.GET(new Request(`${BASE}/api/users/${userId}/activity`), { params: Promise.resolve({ userId }) }),
     postTurn: (body: unknown, signal?: AbortSignal) =>
       turnRoute.POST(new Request(`${BASE}/api/turns`, { ...json(body), signal })),
     getTurn: (turnId: string) =>

@@ -25,6 +25,17 @@ npm test                           # 기본 DATABASE_URL = …/chat_test
 
 포트를 바꾸려면 `DB_PORT`, `APP_PORT` 환경 변수를 쓰세요. 정리 작업을 손으로 한 번 돌리려면 `npm run sweep`이에요.
 
+### 데모 화면 (`http://localhost:3000`)
+
+실패 상황을 버튼으로 만들고, 오른쪽 **통장**(원장)에서 돈이 맞는지 바로 확인하는 화면이에요. 통장 위 도장이 "원장 합계 = 잔액"이면 `일치`, 아니면 `불일치`를 보여 줘요.
+
+| 해 볼 것 | 이렇게 |
+|---|---|
+| 공급사 끊김 → 환불 (S1) | 공급사 동작 "N글자 뒤 끊김" → 보내기 |
+| 연결 끊김 후 재전송 (D1, S2) | "아주 느림" → 보내기 → 연결 끊기 → 같은 키로 다시 보내기 (같은 턴, 차감 한 번) |
+| 잔액 1회분에 동시 2건 (S4) | 잔액을 10으로 맞춘 사용자에서 "아주 느림" → 동시에 2건 보내기 (한 건은 잔액 부족) |
+| 멈춘 턴 정리 (S6) | 정리 작업 실행 |
+
 ### API
 
 | | 메서드·경로 | 입력 | 응답 |
@@ -34,6 +45,7 @@ npm test                           # 기본 DATABASE_URL = …/chat_test
 | A3 | `GET /api/users/{userId}/balance` | | `{user_id, balance}` (지갑이 없으면 0) |
 | A4 | `POST /api/users/{userId}/credits` | `{amount, idempotency_key}` | `{balance, applied}` (같은 키는 한 번만 반영, 다시 오면 `applied:false`) |
 | A5 | `POST /api/maintenance/sweep` | | `{swept}` |
+| | `GET /api/users/{userId}/activity` | | 데모 화면용: `{balance, ledger_sum, entries, turns}` (최근 50개씩) |
 
 ```bash
 curl -X POST localhost:3000/api/users/u1/credits -H 'content-type: application/json' \
@@ -168,7 +180,7 @@ flowchart TB
 
 ## 7. 테스트와 커버리지
 
-- 테스트 파일 18개, 테스트 99개. 단위(설정·가짜 공급사·허브·큐) / 통합(실제 Postgres로 `billing-repo`, 생성기, 정리 작업, API 검증) / 시나리오(S1~S6, D4 상한).
+- 테스트 파일 19개, 테스트 101개. 단위(설정·가짜 공급사·허브·큐) / 통합(실제 Postgres로 `billing-repo`, 생성기, 정리 작업, API 검증) / 시나리오(S1~S6, D4 상한).
 - 모든 테스트가 끝날 때 **원장 합계 = 잔액**, **상태별 불변식**(완료면 본문 있음, 진행 중이면 임대 있음 등)을 검사해요.
 - 커버리지 관문: `src/server/**` 줄·분기·함수·문장 **100%**(표 선언뿐인 `schema.ts`만 제외). `v8 ignore` 주석은 **0개**예요. 관문을 못 넘으면 `docker compose run --rm test`가 실패해요.
 - 동시성 확인: 시작·환불 100쌍 동시 실행과 정리 작업 2개 동시 실행에서 데드락 0건.

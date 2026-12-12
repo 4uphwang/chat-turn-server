@@ -49,3 +49,25 @@ export type ProviderBehavior =
   | { type: 'disconnect-after-n'; n?: number }
   | { type: 'hang' }
   | { type: 'slow' };
+
+/** GET /api/users/{userId}/activity: 데모 화면용 최근 원장·턴 */
+export interface ActivityView {
+  user_id: string;
+  balance: number;
+  /** 원장 전체 합계. 언제나 balance와 같아야 한다 (C5) */
+  ledger_sum: number;
+  entries: {
+    id: string;
+    amount: number;
+    entry_type: 'credit' | 'debit' | 'refund';
+    turn_id: string | null;
+    created_at: string;
+  }[];
+  turns: {
+    turn_id: string;
+    status: TurnStatus;
+    cost: number;
+    failure_reason: ErrorCode | null;
+    created_at: string;
+  }[];
+}
