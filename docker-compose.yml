@@ -34,7 +34,8 @@ services:
       target: dev
     environment:
       TEST_DATABASE_URL: postgres://chat:chat@db:5432/chat_test
-    command: ["npm", "run", "test:cov"]
+    # 테스트가 하나라도 실패하면 실패하고, 커버리지는 출력만 한다(100% 관문은 npm run test:cov)
+    command: ["npm", "run", "test:report"]
     depends_on:
       db:
         condition: service_healthy

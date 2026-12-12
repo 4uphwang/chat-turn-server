@@ -70,7 +70,7 @@ export class TurnService {
   private resume(turn: TurnRecord): AsyncIterable<SseEvent> {
     if (turn.status === 'generating') return this.follow(turn);
     const queue = new EventQueue();
-    this.inBackground(queue, this.pushFinished(queue, turn));
+    this.inBackground(queue, turn.id, this.pushFinished(queue, turn));
     return queue;
   }
 
@@ -78,7 +78,7 @@ export class TurnService {
   private follow(turn: TurnRecord): AsyncIterable<SseEvent> {
     const queue = new EventQueue();
     queue.push({ event: 'turn', data: { turn_id: turn.id, status: 'generating', cost: turn.cost } });
-    const sub = this.d.hub.subscribe(
+    let sub = this.d.hub.subscribe(
       turn.id,
       (event) => {
         queue.push(event);
@@ -86,29 +86,31 @@ export class TurnService {
       },
       () => queue.end(),
     );
+    // 구독한 순간 이미 끝난 턴이면 메모리의 마지막 이벤트가 아니라 DB를 믿는다.
+    // 예상 못 한 오류(INTERNAL_ERROR, 환불 안 됨)로 끝난 턴은 DB에서 아직 진행 중이라, 실제 결과(환불)를 기다려야 한다.
+    if (sub?.final) {
+      sub.unsubscribe();
+      sub = null;
+    }
     if (!sub) {
       let closed = false;
       queue.whenClosed(() => (closed = true));
-      this.inBackground(queue, this.pollUntilFinished(queue, turn.id, () => closed));
+      this.inBackground(queue, turn.id, this.pollUntilFinished(queue, turn.id, () => closed));
       return queue;
     }
     queue.whenClosed(() => sub.unsubscribe());
     if (sub.textSoFar) queue.push({ event: 'delta', data: { text: sub.textSoFar } });
-    if (sub.final) {
-      queue.push(sub.final);
-      queue.end();
-    }
     return queue;
   }
 
   /**
    * 허브가 없는 진행 중 턴(재시작 직후, 또는 다른 서버가 만드는 중): DB를 폴링한다.
-   * 임대 한 번 분량마다 정리 작업과 같은 조건(임대 만료를 UPDATE 안에서 다시 확인)으로 환불을 시도한다.
+   * 처음 한 번, 그 뒤 임대 한 번 분량마다 정리 작업과 같은 조건(임대 만료를 UPDATE 안에서 다시 확인)으로 환불을 시도한다.
    * 만든 서버가 죽었으면 여기서 환불되고 error로 끝난다. 살아서 연장 중이면 환불되지 않으니 끝날 때까지 계속 본다.
-   * 그래서 스트림은 언제나 done 또는 error로 끝난다(전체 상한 MAX_TURN_MS가 기다림의 끝을 보장).
+   * 그래서 스트림은 done 또는 error로 끝난다(전체 상한 maxTurnMs가 기다림의 끝을 보장, DB 오류는 inBackground가 INTERNAL_ERROR로).
    */
   private async pollUntilFinished(queue: EventQueue, turnId: string, isClosed: () => boolean): Promise<void> {
-    let deadline = Date.now() + this.d.config.leaseMs;
+    let deadline = Date.now(); // 임대가 이미 끝난 턴(재시작 직후)은 첫 확인에서 바로 환불한다
     for (;;) {
       await sleep(POLL_MS);
       if (isClosed()) return queue.end();
@@ -121,10 +123,14 @@ export class TurnService {
     }
   }
 
-  /** 응답을 채우는 비동기 작업. DB 오류가 나면 그 스트림만 닫는다(처리 안 된 거절로 프로세스가 죽지 않게). */
-  private inBackground(queue: EventQueue, work: Promise<void>): void {
+  /**
+   * 응답을 채우는 비동기 작업. DB 오류가 나면 그 스트림만 INTERNAL_ERROR로 닫는다(처리 안 된 거절로 프로세스가 죽지 않게).
+   * 턴의 끝을 모르니 refunded:false. 진행 중인 턴이면 임대가 끝난 뒤 정리 작업이 환불한다.
+   */
+  private inBackground(queue: EventQueue, turnId: string, work: Promise<void>): void {
     work.catch((error) => {
       console.error('[turn-service] stream ended by an error', error);
+      queue.push({ event: 'error', data: { turn_id: turnId, code: ErrorCode.INTERNAL_ERROR, refunded: false, balance: null } });
       queue.end();
     });
   }

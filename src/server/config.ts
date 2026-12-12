@@ -42,12 +42,12 @@ export const testConfig: AppConfig = {
 
 export function assertConfig(c: AppConfig): void {
   if (c.heartbeatMs * 3 > c.leaseMs) {
-    throw new Error('HEARTBEAT_MS × 3 must be ≤ LEASE_MS (연장을 세 번 놓쳐야 멈춘 것으로 본다)');
+    throw new Error('heartbeatMs × 3 must be ≤ leaseMs (임대 안에 연장 기회가 세 번은 있어야 한다: 두 번 놓쳐도 세 번째가 제때 오면 산다)');
   }
   if (c.providerTimeoutMs >= c.leaseMs) {
-    throw new Error('PROVIDER_TIMEOUT_MS must be < LEASE_MS');
+    throw new Error('providerTimeoutMs must be < leaseMs');
   }
   if (c.providerTimeoutMs >= c.maxTurnMs) {
-    throw new Error('PROVIDER_TIMEOUT_MS must be < MAX_TURN_MS');
+    throw new Error('providerTimeoutMs must be < maxTurnMs');
   }
 }

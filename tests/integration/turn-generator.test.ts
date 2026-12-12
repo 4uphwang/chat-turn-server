@@ -97,7 +97,7 @@ describe('TurnGenerator', () => {
     expect(await turns.getTurn(id)).toMatchObject({ status: 'refunded', failureReason: 'PROVIDER_TIMEOUT' });
   });
 
-  it('turn cap: a slow answer keeps the lease alive but is cut at MAX_TURN_MS (D4)', async () => {
+  it('turn cap: a slow answer keeps the lease alive but is cut at maxTurnMs (D4)', async () => {
     const { generator, run } = setup({ ...testConfig, maxTurnMs: 250 });
     const { id, events } = await run({ type: 'slow' });
     const leaseAt = async () =>

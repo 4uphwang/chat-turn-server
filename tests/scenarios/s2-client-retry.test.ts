@@ -100,7 +100,7 @@ describe('S2 client retry', () => {
     expect(deltaText(retry)).toBe('from another server');
   });
 
-  it('a retry after an unexpected server error replays the final error from memory', async () => {
+  it('a retry after an unexpected server error does not replay the stale error; it waits for the real refund', async () => {
     await app.postCredits('u1', { amount: 50, idempotency_key: 'c1' });
     const { billing } = app.container();
     const original = billing.completeTurn.bind(billing);
@@ -110,15 +110,26 @@ describe('S2 client retry', () => {
     const first = await readSse(await app.postTurn(turnBody('k5')));
     billing.completeTurn = original;
     expect(first.at(-1)).toMatchObject({ event: 'error', data: { code: 'INTERNAL_ERROR', refunded: false } });
+    // 메모리(허브)에는 INTERNAL_ERROR(환불 안 됨)가 남아 있지만 턴은 아직 진행 중이다. 그걸 되풀이하지 않고 DB를 본다.
     const retry = await readSse(await app.postTurn(turnBody('k5')));
     expect(retry[0]).toMatchObject({ event: 'turn', data: { status: 'generating' } });
-    expect(retry.at(-1)).toEqual(first.at(-1));
-    expect(deltaText(retry)).toBe(FAKE_RESPONSE);
-    await new Promise((r) => setTimeout(r, app.container().config.leaseMs + 20));
-    expect(await app.container().sweep()).toBe(1);
+    expect(retry.at(-1)).toMatchObject({ event: 'error', data: { code: 'LEASE_EXPIRED', refunded: true, balance: 50 } });
+    expect(await app.container().sweep()).toBe(0);
   });
 
-  it('a database error while a retry waits on the DB ends that stream instead of crashing the process', async () => {
+  it('a retry for a turn whose lease ran out long ago is refunded right away, without waiting another lease', async () => {
+    await app.postCredits('u1', { amount: 50, idempotency_key: 'c1' });
+    const { config } = app.container();
+    app.container().generator.crashNextTurns('after-start');
+    await readSse(await app.postTurn(turnBody('k8')));
+    await new Promise((r) => setTimeout(r, config.leaseMs + 50));
+    const startedAt = Date.now();
+    const retry = await readSse(await app.postTurn(turnBody('k8')));
+    expect(Date.now() - startedAt).toBeLessThan(config.leaseMs);
+    expect(retry.at(-1)).toMatchObject({ event: 'error', data: { code: 'LEASE_EXPIRED', refunded: true, balance: 50 } });
+  });
+
+  it('a database error while a retry waits on the DB ends that stream with INTERNAL_ERROR instead of crashing the process', async () => {
     await app.postCredits('u1', { amount: 50, idempotency_key: 'c1' });
     app.container().generator.crashNextTurns('after-start');
     const first = await readSse(await app.postTurn(turnBody('k6')));
@@ -133,7 +144,10 @@ describe('S2 client retry', () => {
     try {
       const retry = await readSse(await app.postTurn(turnBody('k6')));
       await new Promise((r) => setTimeout(r, 20));
-      expect(retry).toEqual([first[0]]);
+      expect(retry).toEqual([
+        first[0],
+        { event: 'error', data: { turn_id: turnIdOf(first), code: 'INTERNAL_ERROR', refunded: false, balance: null } },
+      ]);
       expect(unhandled).toEqual([]);
     } finally {
       process.off('unhandledRejection', onUnhandled);

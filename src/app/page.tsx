@@ -195,8 +195,9 @@ export default function DemoPage() {
 
   useEffect(() => {
     if (receiving || paused || queue.length === 0) return;
-    const [head, ...rest] = queue;
-    setQueue(rest);
+    const head = queue[0];
+    // 꺼낼 때도 함수형으로: 이 사이에 눌린 보내기(뒤에 붙음)를 덮어쓰지 않는다
+    setQueue((q) => q.slice(1));
     void send(head.out, head.logId, () => {
       // 연결을 끊었거나 다른 기기에서 보낸 답이 서버에서 아직 만들어지는 중: 맨 앞으로 되돌리고 1초 뒤 다시
       setQueue((q) => [head, ...q]);
@@ -322,7 +323,7 @@ export default function DemoPage() {
                 </p>
                 <p className={styles.logAsk}>{log.message}</p>
                 <p className={styles.logText}>{log.text || (log.outcome.kind === 'pending' ? '기다리는 중' : '')}</p>
-                <p className={styles.logOutcome}>{describe(log.outcome)}</p>
+                <p className={styles.logOutcome}>{describe(log)}</p>
               </li>
             ))}
           </ol>
@@ -385,7 +386,7 @@ export default function DemoPage() {
   );
 }
 
-function describe(outcome: StreamLog['outcome']): string {
+function describe({ outcome, turnId }: StreamLog): string {
   switch (outcome.kind) {
     case 'queued':
       return outcome.waitingOnServer
@@ -399,7 +400,8 @@ function describe(outcome: StreamLog['outcome']): string {
       return '연결 끊김 (턴이 시작됐다면 서버는 계속 만들어요. 같은 키로 다시 보내면 이어 받아요)';
     case 'error': {
       const what = ERROR_TEXT[outcome.code] ?? outcome.code;
-      const money = outcome.refunded ? '10코인 환불' : '차감 없음';
+      // 턴이 시작된 뒤의 서버 오류는 이미 차감됐고, 진행 중으로 남은 턴을 정리 작업이 곧 환불한다
+      const money = outcome.refunded ? '10코인 환불' : turnId ? '차감됨, 정리 작업이 곧 환불해요' : '차감 없음';
       return `${what}, ${money}${outcome.balance === null ? '' : `, 잔액 ${won(outcome.balance)}`}`;
     }
   }

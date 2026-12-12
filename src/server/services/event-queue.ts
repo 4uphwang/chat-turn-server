@@ -18,7 +18,7 @@ export class EventQueue implements AsyncIterable<SseEvent> {
     }
   }
 
-  /** 마지막 이벤트를 넣고 닫는다. */
+  /** 더 받지 않는다. 이미 넣은 이벤트는 다 읽힌 뒤에 끝난다. */
   end(): void {
     this.ended = true;
     if (this.waiting && this.buffered.length === 0) {

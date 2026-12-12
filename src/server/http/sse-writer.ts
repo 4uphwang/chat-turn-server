@@ -40,6 +40,7 @@ export function jsonError(status: number, code: string, message: string, extra: 
 /**
  * 라우트에서 예상 못 한 오류(DB 끊김 등)는 JSON 500 INTERNAL_ERROR로 답한다(빈 500이 아니라).
  * 돈은 트랜잭션 안에서만 움직이니, 트랜잭션에서 난 오류면 롤백되어 움직인 돈이 없다.
+ * 드물게 COMMIT은 됐는데 응답만 잃은 경우는 차감된 턴이 진행 중으로 남고, 임대가 끝나면 정리 작업이 환불한다.
  */
 export function withJsonErrors<A extends unknown[]>(handler: (...args: A) => Promise<Response>) {
   return async (...args: A): Promise<Response> => {

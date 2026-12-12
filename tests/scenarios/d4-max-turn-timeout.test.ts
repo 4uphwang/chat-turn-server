@@ -6,7 +6,7 @@ import { readSse } from '../helpers/sse';
 describe('D4 turn cap', () => {
   const app = useTestApp({ config: { maxTurnMs: 250 } });
 
-  it('a slow but alive answer is cut at MAX_TURN_MS with TURN_TIMEOUT and a full refund', async () => {
+  it('a slow but alive answer is cut at maxTurnMs with TURN_TIMEOUT and a full refund', async () => {
     await app.postCredits('u1', { amount: 50, idempotency_key: 'c1' });
     const events = await readSse(await app.postTurn(turnBody('k1', { type: 'slow' })));
     expect(events.filter((e) => e.event === 'delta').length).toBeGreaterThan(0);

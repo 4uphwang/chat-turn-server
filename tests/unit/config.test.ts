@@ -7,7 +7,7 @@ describe('assertConfig', () => {
     expect(() => assertConfig(testConfig)).not.toThrow();
   });
 
-  it('rejects a heartbeat that would miss the lease (HEARTBEAT_MS × 3 ≤ LEASE_MS)', () => {
+  it('rejects a heartbeat that would miss the lease (heartbeatMs × 3 ≤ leaseMs)', () => {
     expect(() => assertConfig({ ...testConfig, heartbeatMs: 101 })).toThrow();
   });
 
