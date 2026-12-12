@@ -30,6 +30,7 @@ interface StreamLog {
   id: number;
   key: string;
   label: string;
+  conversationId: string;
   turnId: string | null;
   text: string;
   outcome: { kind: 'pending' } | { kind: 'done'; balance: number | null } | { kind: 'error'; code: string; refunded: boolean; balance: number | null } | { kind: 'cut' };
@@ -87,7 +88,7 @@ export default function DemoPage() {
   async function send(key: string, label: string, conversationId = 'demo') {
     const id = nextLogId.current++;
     setNotice(null);
-    const fresh: StreamLog = { id, key, label, turnId: null, text: '', outcome: { kind: 'pending' } };
+    const fresh: StreamLog = { id, key, label, conversationId, turnId: null, text: '', outcome: { kind: 'pending' } };
     setLogs((all) => [fresh, ...all].slice(0, 8));
     const controller = new AbortController();
     controllers.current.add(controller);
@@ -141,6 +142,10 @@ export default function DemoPage() {
     }
   }
 
+  // 보통 채팅 앱처럼, 이 화면이 답을 받는 동안에는 같은 대화에 새로 보내지 않는다.
+  // 서버의 409 규칙은 이 잠금이 없는 곳(다른 기기, 연결을 끊고 돌아온 화면)을 막는다.
+  const receiving = logs.some((l) => l.conversationId === 'demo' && l.outcome.kind === 'pending');
+
   const newKey = () => `demo-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
 
   function sendNew() {
@@ -155,7 +160,7 @@ export default function DemoPage() {
 
   function disconnect() {
     for (const c of controllers.current) c.abort();
-    setNotice('연결을 끊었어요. 서버는 답을 끝까지 만들어요. 같은 키로 다시 보내면 이어서 받아요.');
+    setNotice('연결을 끊었어요. 서버는 답을 끝까지 만들어요. 같은 키로 다시 보내면 이어서 받고, 새로 보내면 앞 답이 끝날 때까지 409로 거절돼요.');
   }
 
   async function charge() {
@@ -224,7 +229,9 @@ export default function DemoPage() {
             )}
           </fieldset>
           <div className={styles.actions}>
-            <button type="button" className={styles.primary} onClick={sendNew}>보내기</button>
+            <button type="button" className={styles.primary} onClick={sendNew} disabled={receiving}>
+              {receiving ? '답 받는 중' : '보내기'}
+            </button>
             <button type="button" onClick={() => lastKey && void send(lastKey, '같은 키로 다시')} disabled={!lastKey}>
               같은 키로 다시 보내기
             </button>
