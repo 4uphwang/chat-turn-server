@@ -18,7 +18,6 @@ describe('billing-repo: credits and turn start', () => {
       userId,
       conversationId: extra.conversationId ?? 'c1',
       idempotencyKey: key,
-      price: PRICE,
       owner: 'g1',
       leaseMs: 60_000,
     });
@@ -56,13 +55,13 @@ describe('billing-repo: credits and turn start', () => {
   it('returns insufficient without creating a turn when the balance is too low (C2)', async () => {
     await billing.addCredits('u1', 5, 'charge-1');
     const result = await start('u1', 'k1');
-    expect(result).toEqual({ kind: 'insufficient', balance: 5 });
+    expect(result).toEqual({ kind: 'insufficient', balance: 5, pricePerTurn: PRICE });
     expect(await count(`SELECT count(*) n FROM turns`)).toBe(0);
   });
 
   it('returns insufficient and creates no wallet for a user who never charged', async () => {
     const result = await start('nobody', 'k1');
-    expect(result).toEqual({ kind: 'insufficient', balance: 0 });
+    expect(result).toEqual({ kind: 'insufficient', balance: 0, pricePerTurn: PRICE });
     expect(await count(`SELECT count(*) n FROM wallets`)).toBe(0);
   });
 
@@ -114,7 +113,7 @@ describe('billing-repo: credits and turn start', () => {
     await billing.addCredits('u1', 50, 'charge-1');
     const live = await start('u1', 'k-live');
     const stale = await billing.debitAndStartTurn({
-      userId: 'u1', conversationId: 'c2', idempotencyKey: 'k-stale', price: PRICE, owner: 'g1', leaseMs: 1,
+      userId: 'u1', conversationId: 'c2', idempotencyKey: 'k-stale', owner: 'g1', leaseMs: 1,
     });
     if (live.kind !== 'started' || stale.kind !== 'started') throw new Error('expected started');
     await new Promise((r) => setTimeout(r, 10));

@@ -1,5 +1,6 @@
 import { sql } from 'drizzle-orm';
 import {
+  boolean,
   check,
   index,
   integer,
@@ -93,6 +94,33 @@ export const ledgerEntries = pgTable(
     // C3: 턴당 환불 한 줄. 두 곳이 동시에 환불해도 두 번째 INSERT가 실패한다.
     uniqueIndex('ledger_refund_turn_uq').on(t.turnId).where(sql`${t.entryType} = 'refund'`),
   ],
+);
+
+// 1회 가격. 한 줄만 있다(id는 언제나 true). 차감 트랜잭션이 지갑 잠금 뒤에 읽는다.
+// 처음 값은 마이그레이션이 넣는다. 바꾸는 것은 관리자 API뿐이고, 바꿀 때마다 pricing_changes에 한 줄이 쌓인다.
+export const pricing = pgTable(
+  'pricing',
+  {
+    id: boolean('id').primaryKey().default(true),
+    pricePerTurn: integer('price_per_turn').notNull(),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [
+    check('pricing_single_row', sql`${t.id}`),
+    check('pricing_price_positive', sql`${t.pricePerTurn} > 0`),
+  ],
+);
+
+// 가격 변경 기록. 쌓기만 한다. 언제 얼마에서 얼마로 바뀌었는지 남긴다.
+export const pricingChanges = pgTable(
+  'pricing_changes',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    previousPricePerTurn: integer('previous_price_per_turn').notNull(),
+    pricePerTurn: integer('price_per_turn').notNull(),
+    changedAt: timestamp('changed_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [check('pricing_changes_price_positive', sql`${t.pricePerTurn} > 0 AND ${t.previousPricePerTurn} > 0`)],
 );
 
 export type TurnRow = typeof turns.$inferSelect;

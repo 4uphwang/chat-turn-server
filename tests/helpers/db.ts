@@ -19,8 +19,13 @@ export const TURN_INVARIANT_SQL = `
   WHERE d.id IS NULL
      OR (t.status = 'refunded') <> (r.id IS NOT NULL)`;
 
+/** 마이그레이션이 넣는 처음 가격 */
+export const SEEDED_PRICE = 10;
+
 export async function resetDb(handle: DbHandle): Promise<void> {
-  await handle.pool.query('TRUNCATE ledger_entries, turns, wallets');
+  await handle.pool.query('TRUNCATE ledger_entries, turns, wallets, pricing_changes');
+  // pricing은 한 줄짜리 설정이라 지우지 않고 처음 값으로 되돌린다(가격을 바꾼 테스트가 다음 테스트로 새지 않게).
+  await handle.pool.query('UPDATE pricing SET price_per_turn = $1, updated_at = now()', [SEEDED_PRICE]);
 }
 
 export async function assertLedgerMatchesBalance(handle: DbHandle): Promise<void> {

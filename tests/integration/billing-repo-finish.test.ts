@@ -16,7 +16,7 @@ describe('billing-repo: lease, complete, refund', () => {
     if (opts.credit !== 0) await billing.addCredits(userId, opts.credit ?? 50, `charge-${userId}`);
     const r = await billing.debitAndStartTurn({
       // 턴마다 대화를 따로 둔다(한 대화에 진행 중 턴은 하나)
-      userId, conversationId: `conv-${opts.key ?? 'k1'}`, idempotencyKey: opts.key ?? 'k1', price: 10, owner: 'g1', leaseMs: opts.leaseMs ?? 60_000,
+      userId, conversationId: `conv-${opts.key ?? 'k1'}`, idempotencyKey: opts.key ?? 'k1', owner: 'g1', leaseMs: opts.leaseMs ?? 60_000,
     });
     if (r.kind !== 'started') throw new Error(`expected started, got ${r.kind}`);
     return r.turn.id;
@@ -96,7 +96,7 @@ describe('billing-repo: lease, complete, refund', () => {
     const errors: unknown[] = [];
     await Promise.all(
       old.flatMap(({ id, user }, i) => [
-        billing.debitAndStartTurn({ userId: user, conversationId: `new-${i}`, idempotencyKey: `new-${i}`, price: 10, owner: 'g1', leaseMs: 60_000 }).catch((e) => errors.push(e)),
+        billing.debitAndStartTurn({ userId: user, conversationId: `new-${i}`, idempotencyKey: `new-${i}`, owner: 'g1', leaseMs: 60_000 }).catch((e) => errors.push(e)),
         billing.refundTurn(id, 'PROVIDER_FAILED', { owner: 'g1' }).catch((e) => errors.push(e)),
       ]),
     );
@@ -109,12 +109,14 @@ describe('billing-repo: lease, complete, refund', () => {
     expect(r).toEqual({ refunded: false, balance: 0 });
   });
 
-  it('a database error while starting a turn is thrown and nothing is written', async () => {
+  it('a database error while starting a turn is thrown and nothing is written, not even the debit', async () => {
     await billing.addCredits('u1', 50, 'c1');
+    // NUL 문자는 text에 넣을 수 없어서, 지갑 차감 UPDATE 다음의 턴 INSERT에서 오류가 난다
     await expect(
-      billing.debitAndStartTurn({ userId: 'u1', conversationId: 'c1', idempotencyKey: 'k1', price: 0, owner: 'g', leaseMs: 1000 }),
+      billing.debitAndStartTurn({ userId: 'u1', conversationId: 'c1', idempotencyKey: 'k1', owner: 'g\u0000', leaseMs: 1000 }),
     ).rejects.toThrow();
     const { rows } = await handle.pool.query(`SELECT count(*)::int n FROM turns`);
     expect(rows[0].n).toBe(0);
+    expect((await handle.pool.query(`SELECT balance FROM wallets WHERE user_id = 'u1'`)).rows[0].balance).toBe(50);
   });
 });

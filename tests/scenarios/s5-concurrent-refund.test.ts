@@ -15,7 +15,7 @@ describe('S5 concurrent refund by the generator and the sweeper', () => {
     const { billing } = app.container();
     await billing.addCredits('u1', 50, 'c1');
     const started = await billing.debitAndStartTurn({
-      userId: 'u1', conversationId: 'c1', idempotencyKey: 'k1', price: 10, owner: 'g1', leaseMs: 1,
+      userId: 'u1', conversationId: 'c1', idempotencyKey: 'k1', owner: 'g1', leaseMs: 1,
     });
     if (started.kind !== 'started') throw new Error('expected started');
     await new Promise((r) => setTimeout(r, 10)); // 임대 만료

@@ -121,6 +121,21 @@
   gap: 8px;
 }
 
+/* 관리자: 1회 가격. 헤더 아래 한 줄로, 데모의 주 흐름보다 눈에 덜 띄게 */
+.admin {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+  align-items: end;
+  width: 100%;
+  padding-top: 14px;
+  border-top: 1px solid var(--rule);
+}
+
+.admin .field {
+  margin-bottom: 0;
+}
+
 .columns {
   display: grid;
   grid-template-columns: minmax(0, 1fr) minmax(0, 1.05fr);

@@ -1,7 +1,6 @@
 // 설정값. 운영값과 테스트값을 나란히 둔다. 규칙은 assertConfig가 검사한다.
+// 1회 가격은 여기 없다: DB의 pricing 표에서 관리자가 바꾼다(재배포 없이, 서버 여러 대가 같은 값).
 export interface AppConfig {
-  /** 한 턴의 가격(코인) */
-  pricePerTurn: number;
   /** 임대 길이. 이만큼 연장이 없으면 정리 작업이 멈춘 턴으로 본다 (D4) */
   leaseMs: number;
   /** 생성기가 임대를 늘리는 간격 */
@@ -19,7 +18,6 @@ export interface AppConfig {
 }
 
 export const productionConfig: AppConfig = {
-  pricePerTurn: 10,
   leaseMs: 15_000,
   heartbeatMs: 5_000,
   providerTimeoutMs: 10_000,
@@ -30,7 +28,6 @@ export const productionConfig: AppConfig = {
 };
 
 export const testConfig: AppConfig = {
-  pricePerTurn: 10,
   leaseMs: 300,
   heartbeatMs: 100,
   providerTimeoutMs: 200,

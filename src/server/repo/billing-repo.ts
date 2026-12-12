@@ -15,7 +15,6 @@ export interface StartTurnInput {
   userId: string;
   conversationId: string;
   idempotencyKey: string;
-  price: number;
   owner: string;
   leaseMs: number;
 }
@@ -25,7 +24,7 @@ export type StartResult =
   | { kind: 'existing'; turn: TurnRecord }
   /** 같은 대화에 아직 생성 중인 턴이 있음. 차감하지 않는다. */
   | { kind: 'in_progress'; turnId: string; balance: number }
-  | { kind: 'insufficient'; balance: number };
+  | { kind: 'insufficient'; balance: number; pricePerTurn: number };
 
 export class BillingRepo {
   constructor(
@@ -62,14 +61,17 @@ export class BillingRepo {
    * 지갑 잠금이 같은 사용자의 시작을 한 줄로 세우므로 이 확인과 INSERT 사이에 끼어들 틈이 없다.
    */
   async debitAndStartTurn(input: StartTurnInput): Promise<StartResult> {
-    const { userId, conversationId, idempotencyKey, price, owner, leaseMs } = input;
+    const { userId, conversationId, idempotencyKey, owner, leaseMs } = input;
     // 거절(지갑 없음, 진행 중, 잔액 부족)은 아무것도 쓰기 전이라 그냥 돌려준다. 커밋되는 것은 읽기와 잠금뿐이다.
     return this.handle.db.transaction(async (tx): Promise<StartResult> => {
       const wallet = await tx.execute<{ balance: number }>(
         sql`SELECT balance FROM wallets WHERE user_id = ${userId} FOR UPDATE`,
       );
-      if (wallet.rows.length === 0) return { kind: 'insufficient', balance: 0 };
       await this.hooks.afterWalletLock?.(userId);
+      // 가격은 지갑 잠금 뒤에 읽는다. 402 판단과 차감, 턴의 cost가 같은 순간의 같은 가격을 쓴다.
+      const pricing = await tx.execute<{ price_per_turn: number }>(sql`SELECT price_per_turn FROM pricing`);
+      const price = pricing.rows[0].price_per_turn;
+      if (wallet.rows.length === 0) return { kind: 'insufficient', balance: 0, pricePerTurn: price };
 
       const existing = await tx.execute<TurnRow>(
         sql`SELECT ${TURN_COLUMNS} FROM turns WHERE user_id = ${userId} AND idempotency_key = ${idempotencyKey}`,
@@ -82,7 +84,7 @@ export class BillingRepo {
         WHERE user_id = ${userId} AND conversation_id = ${conversationId} AND status = 'generating'`);
       if (running.rows[0]) return { kind: 'in_progress', turnId: running.rows[0].id, balance };
 
-      if (balance < price) return { kind: 'insufficient', balance };
+      if (balance < price) return { kind: 'insufficient', balance, pricePerTurn: price };
 
       await tx.execute(sql`
         UPDATE wallets SET balance = balance - ${price}, updated_at = now() WHERE user_id = ${userId}`);

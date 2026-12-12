@@ -1,6 +1,6 @@
 # 코인 차감 AI 채팅 — 메시지 한 턴 서버
 
-메시지 한 번에 코인 10을 내고, AI 답을 SSE로 한 글자씩 받는 서버예요.
+메시지 한 번에 코인을 내고(처음 가격 10, 관리자가 DB 설정으로 바꿈), AI 답을 SSE로 한 글자씩 받는 서버예요.
 공급사가 끊기거나, 사용자가 다시 보내거나, 서버가 죽어도 **잔액과 원장이 맞도록** 만드는 데 집중했어요.
 
 - 스택: Next.js 16 App Router(`next start`, Node 런타임) · Drizzle ORM · Postgres 16 · Vitest · docker compose
@@ -10,6 +10,7 @@
 
 ```bash
 docker compose up --build              # http://localhost:3000 (마이그레이션 후 서버 시작)
+ADMIN_TOKEN=$(openssl rand -hex 16) docker compose up --build   # 가격을 바꾸는 관리자 API까지 열 때
 docker compose run --rm --build test   # 전체 테스트 + 커버리지 출력 (테스트 전용 DB chat_test)
 ```
 
@@ -19,12 +20,12 @@ docker compose run --rm --build test   # 전체 테스트 + 커버리지 출력 
 docker compose up -d db
 npm ci
 DATABASE_URL=postgres://chat:chat@localhost:54329/chat npm run db:migrate
-DATABASE_URL=postgres://chat:chat@localhost:54329/chat npm run dev
+TEST_APIS_OPEN=true DATABASE_URL=postgres://chat:chat@localhost:54329/chat npm run dev
 npm test                           # 테스트 DB는 TEST_DATABASE_URL (기본 …/chat_test)
 npm run test:cov                   # 커버리지 100% 관문까지
 ```
 
-포트를 바꾸려면 `DB_PORT`, `APP_PORT` 환경 변수를 쓰세요. 정리 작업을 손으로 한 번 돌리려면 `DATABASE_URL=postgres://chat:chat@localhost:54329/chat npm run sweep`(compose로 띄웠다면 `docker compose exec app npm run sweep`)이에요.
+`ADMIN_TOKEN`(16자 이상)을 주지 않으면 가격 변경은 닫혀 있고, 나머지는 그대로 돌아요. 충전(A4)과 정리 작업 실행(A5)은 운영에서 관리자 전용이에요. compose는 데모·채점용으로 `TEST_APIS_OPEN=true`를 켜서 토큰 없이 열어 두었어요(`TEST_APIS_OPEN=false docker compose up`이면 이 둘도 `Authorization: Bearer <ADMIN_TOKEN>`이 필요해요). 포트를 바꾸려면 `DB_PORT`, `APP_PORT` 환경 변수를 쓰세요. 정리 작업을 손으로 한 번 돌리려면 `DATABASE_URL=postgres://chat:chat@localhost:54329/chat npm run sweep`(compose로 띄웠다면 `docker compose exec app npm run sweep`)이에요.
 
 ### 데모 화면 (`http://localhost:3000`)
 
@@ -38,6 +39,7 @@ npm run test:cov                   # 커버리지 100% 관문까지
 | 답을 받는 중에 또 보내기 | "아주 느림" → 보내기 → 답이 오는 동안 보내기 몇 번 더. 보낸 메시지는 대기열에 들어가 앞 답이 끝나면 차례로 나가요(차감도 나갈 때 한 번씩) |
 | 서버의 409 | "아주 느림" → 보내기 → 연결 끊기 → 보내기. 서버가 아직 앞 답을 만드는 중이라 409로 거절하고, 화면은 "서버가 앞 답을 만드는 중(409)"으로 기다렸다가 끝나면 자동으로 보내요. 탭을 두 개 열어 다른 기기처럼 보내도 같아요 |
 | 멈춘 턴 정리 (S6) | 정리 작업 실행 |
+| 가격 바꾸기 | 서버를 `ADMIN_TOKEN`과 함께 띄움 → 화면 위 "관리자 토큰"에 같은 값, "1회 가격"에 15 → 가격 바꾸기 → 보내기. 다음 턴부터 15가 빠지고, 이미 시작한 턴은 낸 만큼 그대로 환불돼요 |
 
 ### API
 
@@ -46,9 +48,11 @@ npm run test:cov                   # 커버리지 100% 관문까지
 | A1 | `POST /api/turns` | `{user_id, conversation_id, message, idempotency_key, provider_behavior?}` | SSE `turn` → `delta…` → `done` 또는 `error` |
 | A2 | `GET /api/turns/{turnId}` | | `{turn_id, status, cost, body, failure_reason, refunded}` (`body`는 완료 전에는 `null`) |
 | A3 | `GET /api/users/{userId}/balance` | | `{user_id, balance}` (지갑이 없으면 0) |
-| A4 | `POST /api/users/{userId}/credits` | `{amount, idempotency_key}` | `{balance, applied}` (같은 키는 한 번만 반영, 다시 오면 `applied:false`) |
-| A5 | `POST /api/maintenance/sweep` | | `{swept}` |
+| A4 | `POST /api/users/{userId}/credits` | `{amount, idempotency_key}` | `{balance, applied}` (같은 키는 한 번만 반영, 다시 오면 `applied:false`). 관리자 전용, `TEST_APIS_OPEN=true`면 토큰 없이 |
+| A5 | `POST /api/maintenance/sweep` | | `{swept}`. 관리자 전용, `TEST_APIS_OPEN=true`면 토큰 없이 |
 | | `GET /api/users/{userId}/activity` | | 데모 화면용: `{balance, ledger_sum, entries, turns}` (최근 50개씩) |
+| | `GET /api/pricing` | | `{price_per_turn, updated_at}` 지금의 1회 가격(누구나 읽음) |
+| | `PUT /api/admin/pricing` | 헤더 `Authorization: Bearer <ADMIN_TOKEN>`, `{price_per_turn}` | `{price_per_turn, updated_at}`. 다음 턴부터 적용. 같은 값을 다시 보내도 결과가 같아서 멱등 키가 없어요 |
 
 ```bash
 curl -X POST localhost:3000/api/users/u1/credits -H 'content-type: application/json' \
@@ -62,7 +66,8 @@ curl -N -X POST localhost:3000/api/turns -H 'content-type: application/json' \
 | 에러 코드 | 언제 | 전달 |
 |---|---|---|
 | `VALIDATION_FAILED` | 입력 누락·형식 오류 | 400 JSON, 돈은 안 움직임 |
-| `INSUFFICIENT_BALANCE` | 잔액 < 10 | 402 JSON `{code, message, balance}` |
+| `UNAUTHORIZED` | 관리자 API(가격 변경, 그리고 `TEST_APIS_OPEN`이 꺼졌을 때 충전·정리 작업)에 토큰이 없거나 틀림, 또는 서버에 `ADMIN_TOKEN`이 없음 | 401 JSON |
+| `INSUFFICIENT_BALANCE` | 잔액 < 지금의 1회 가격 | 402 JSON `{code, message, balance, price_per_turn}` |
 | `TURN_IN_PROGRESS` | 같은 대화에 아직 답을 만드는 중인 턴이 있음 | 409 JSON `{code, message, turn_id, balance}`, 차감 없음 |
 | `NOT_FOUND` | 없는 턴(uuid가 아닌 id 포함) | 404 JSON |
 | `PROVIDER_FAILED` | 공급사 실패(첫 글자 전 실패는 1회 다시 시도한 뒤) | SSE `error`, 전액 환불 |
@@ -85,7 +90,7 @@ flowchart TB
     SVC["services/<br/>turn-service · credit-service · stale-turn-sweeper"]
     GEN["generation/<br/>TurnGenerator · StreamHub"]
     AIP["ai-provider/<br/>fake-ai-provider"]
-    REPO["repo/<br/>billing-repo ★ · turn-repo"]
+    REPO["repo/<br/>billing-repo ★ · turn-repo · pricing-repo"]
   end
   PG[("Postgres 16")]
   ROUTE --> CONT
@@ -104,7 +109,7 @@ flowchart TB
 - **생성은 요청 연결과 분리돼 있어요.** `TurnGenerator`가 끝까지 생성하고, SSE 응답은 `StreamHub`의 구독자일 뿐이에요.
 - 끝 상태(완료·환불)로 가는 길은 `status='generating'` 조건부 UPDATE 하나뿐이에요.
 - 코드와 테스트 주석의 **C1~C6**은 과제의 「꼭 지킬 조건 1~6」, **S1~S6**은 상황 1~6, **D1~D5**는 아래 판단거리예요.
-- 표는 셋이에요: `wallets`(잔액), `turns`(턴 상태·본문·임대), `ledger_entries`(충전 +, 차감 −, 환불 +). 언제나 **원장 합계 = 잔액**이고, 모든 테스트가 끝날 때마다 이걸 검사해요.
+- 표는 다섯이에요: `wallets`(잔액), `turns`(턴 상태·본문·임대·낸 금액), `ledger_entries`(충전 +, 차감 −, 환불 +), `pricing`(1회 가격, 한 줄), `pricing_changes`(가격 변경 기록). 언제나 **원장 합계 = 잔액**이고, 모든 테스트가 끝날 때마다 이걸 검사해요.
 
 ## 3. 판단거리 D1~D5
 
@@ -190,7 +195,10 @@ flowchart TB
 - 같은 키에 `message`나 `conversation_id`가 달라도 기존 턴을 그대로 돌려줘요. 과제가 "다시 온 요청에는 기존 턴의 상태나 결과를 돌려준다"고 했고, 재전송하는 앱은 같은 요청을 같은 키로 보내니 키가 요청의 정체성이에요. 내용이 다르면 422로 거절하는 방법도 있지만, 재전송 중에 앱이 본문을 다시 만드는 경우(공백 정리 등)까지 거절하게 돼서 고르지 않았어요.
 - 예상 못 한 서버 오류용 `INTERNAL_ERROR`를 더했어요. 이게 없으면 DB가 끊겼을 때 스트림이 끝나지 않고 매달려요. 스트림을 열기 전이면 500 JSON으로 답해요.
 - 데모 화면용 `GET /api/users/{userId}/activity`(잔액·원장 합계·원장·턴 목록)를 더했어요.
-- 가격(10코인), 임대 15초 같은 값은 `src/server/config.ts`의 `productionConfig`에 있어요.
+- 과제의 "가격은 설정값"은 DB 설정으로 했어요. 1회 가격은 `pricing` 표(한 줄)에 있고, 관리자가 `PUT /api/admin/pricing`으로 바꿔요. 재배포 없이 다음 턴부터 적용되고, 서버가 여러 대여도 같은 값을 봐요. 바꿀 때마다 `pricing_changes`에 이전·새 가격이 쌓여요.
+  - 차감 트랜잭션이 지갑을 잠근 뒤 가격을 읽어서, 402 판단·차감·턴의 `cost`가 같은 순간의 같은 가격이에요. 환불은 가격이 아니라 그 턴의 `cost`로 해서, 가격이 바뀌어도 낸 만큼 정확히 돌려줘요.
+  - 관리자 토큰은 해시끼리 상수 시간으로 비교하고, 설정이 없으면 관리자 API를 닫아요(빈 설정이 "누구나"가 되지 않게).
+- 임대 15초 같은 시간 값은 `src/server/config.ts`의 `productionConfig`에 있어요.
 
 ## 6. 운영 전제
 
@@ -201,7 +209,7 @@ flowchart TB
 
 ## 7. 테스트와 커버리지
 
-- 테스트 파일 21개, 테스트 117개. 단위(설정·가짜 공급사·허브·큐·턴 행 변환) / 통합(실제 Postgres로 `billing-repo`, 생성기, 정리 작업, API 검증) / 시나리오(S1~S6, D4 상한).
+- 테스트 파일 23개, 테스트 131개. 단위(설정·가짜 공급사·허브·큐·턴 행 변환) / 통합(실제 Postgres로 `billing-repo`, 생성기, 정리 작업, API 검증) / 시나리오(S1~S6, D4 상한).
 - 모든 테스트가 끝날 때 **원장 합계 = 잔액**과 **턴과 원장의 짝**(모든 턴에 차감 줄이 있고, 환불 상태 ⇔ 환불 줄)을 검사해요. "완료면 본문 있음", "진행 중이면 임대 있음"은 DB CHECK 제약이 지켜요.
 - 커버리지 관문: `src/server/**` 줄·분기·함수·문장 **100%**(표 선언뿐인 `schema.ts`만 제외). `v8 ignore` 주석은 **0개**예요. 관문은 `npm run test:cov`에 있어요. 채점용 `docker compose run --rm --build test`는 테스트가 하나라도 실패하면 실패하고, 커버리지는 출력만 해요. 느린 머신에서 시간에 기대는 분기 하나 때문에 테스트는 다 통과했는데 명령이 실패하는 일을 막으려고요.
 - 동시성 확인: 시작·환불 100쌍 동시 실행과 정리 작업 2개 동시 실행에서 데드락 0건.
@@ -213,7 +221,7 @@ flowchart TB
 | 사용자가 직접 취소하는 API | `POST /api/turns/{id}/cancel`이 `lease_owner` 없이 조건부 UPDATE로 환불하고, 생성기는 다음 연장에서 0행을 보고 멈춤. 과금 여부는 D1 원칙(제공 개시 후 취소는 과금)으로 정책 결정 필요 |
 | 앱 서버 여러 대에서 진행 중 턴 재구독 | 지금 허브는 프로세스 메모리라, 다른 서버로 간 재전송은 DB 폴링 경로를 타고 글자 단위로는 못 받아요. 글자를 Postgres `LISTEN/NOTIFY`나 별도 브로커로 나누면 돼요 |
 | 연장이 15초 넘게 늦어 살아 있는 답을 잃는 경우 | 돈은 맞지만 답을 잃어요. 이어받기 경로를 만들면 `lease_owner` 펜싱 토큰이 옛 생성기의 쓰기를 막아요 |
-| 인증·요청 제한 | `user_id`를 본문으로 받아요. 실제로는 세션에서 꺼내고 사용자별 요청 제한을 둬야 해요 |
+| 인증·요청 제한 | `user_id`를 본문으로 받아요. 실제로는 세션에서 꺼내고 사용자별 요청 제한을 둬야 해요. 관리자 API는 공유 토큰 하나라 누가 바꿨는지는 남지 않아요. 실제로는 관리자 계정 인증과 변경자 기록이 필요해요 |
 | 다른 서버의 턴을 이어 받을 때 DB 폴링 부하 | 같은 키 재전송이 허브 없는 턴을 50ms마다 조회해요. 이런 요청이 아주 많으면 커넥션 풀(10개)을 나눠 써서 연장이 늦어질 수 있어요. 폴링 간격에 백오프를 두거나 `LISTEN/NOTIFY`로 바꾸면 돼요 |
 | 실제 공급사 스트림 정리 | 시간 초과·중단 때 공급사 스트림을 abort 신호로만 끊어요. 실제 HTTP 공급사를 붙이면 `finally`에서 이터레이터의 `return()`도 불러 소켓을 확실히 닫아야 해요 |
 | 테스트가 끼우는 자리가 운영 코드에 있음 | 트랜잭션 훅(`BillingHooks`)과 서버 다운 흉내(`GeneratorHooks`)를 생성자로 주입받는 자리가 있어요. 운영에서는 비어 있고 다운 예약표는 `tests/helpers/crash-plan.ts`에 있지만, 생성기 본문에는 다운 지점 확인 세 줄이 남아요 |

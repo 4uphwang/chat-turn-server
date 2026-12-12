@@ -13,6 +13,8 @@ import * as balanceRoute from '@/app/api/users/[userId]/balance/route';
 import * as creditsRoute from '@/app/api/users/[userId]/credits/route';
 import * as sweepRoute from '@/app/api/maintenance/sweep/route';
 import * as activityRoute from '@/app/api/users/[userId]/activity/route';
+import * as pricingRoute from '@/app/api/pricing/route';
+import * as adminPricingRoute from '@/app/api/admin/pricing/route';
 import { CrashPlan } from './crash-plan';
 import { assertLedgerMatchesBalance, resetDb } from './db';
 
@@ -39,7 +41,15 @@ export function countingProvider(config: AppConfig = testConfig) {
  * 각 테스트 앞: 표 비우기 + 새 컨테이너. 뒤: 생성기 끝까지 기다림 → 원장·상태 불변식 검사.
  */
 export function useTestApp(
-  o: { config?: Partial<AppConfig>; billingHooks?: BillingHooks; providerFor?: (b: ProviderBehavior) => AiProvider } = {},
+  o: {
+    config?: Partial<AppConfig>;
+    billingHooks?: BillingHooks;
+    providerFor?: (b: ProviderBehavior) => AiProvider;
+    /** 관리자 API 토큰. 없으면 관리자 API는 닫혀 있다 */
+    adminToken?: string;
+    /** 충전·정리 작업 API를 토큰 없이 열지(TEST_APIS_OPEN). 테스트 기본은 열림 */
+    testApisOpen?: boolean;
+  } = {},
 ) {
   const url = process.env.DATABASE_URL!;
   const admin = createDb(url);
@@ -51,6 +61,8 @@ export function useTestApp(
       config: { ...testConfig, ...o.config },
       billingHooks: o.billingHooks,
       generatorHooks: crashes,
+      adminToken: o.adminToken,
+      testApisOpen: o.testApisOpen ?? true,
       providerFor: o.providerFor,
     });
     setContainer(container);
@@ -69,6 +81,8 @@ export function useTestApp(
   });
   afterAll(() => admin.pool.end());
 
+  const bearer = (token?: string): Record<string, string> =>
+    token === undefined ? {} : { authorization: `Bearer ${token}` };
   const json = (body: unknown) => ({
     method: 'POST',
     headers: { 'content-type': 'application/json' },
@@ -85,7 +99,8 @@ export function useTestApp(
       await container.close();
       boot();
     },
-    postSweep: () => sweepRoute.POST(),
+    postSweep: (token?: string) =>
+      sweepRoute.POST(new Request(`${BASE}/api/maintenance/sweep`, { method: 'POST', headers: bearer(token) })),
     getActivity: (userId: string) =>
       activityRoute.GET(new Request(`${BASE}/api/users/${userId}/activity`), { params: Promise.resolve({ userId }) }),
     postTurn: (body: unknown, signal?: AbortSignal) =>
@@ -94,8 +109,22 @@ export function useTestApp(
       turnByIdRoute.GET(new Request(`${BASE}/api/turns/${turnId}`), { params: Promise.resolve({ turnId }) }),
     getBalance: (userId: string) =>
       balanceRoute.GET(new Request(`${BASE}/api/users/${userId}/balance`), { params: Promise.resolve({ userId }) }),
-    postCredits: (userId: string, body: unknown) =>
-      creditsRoute.POST(new Request(`${BASE}/api/users/${userId}/credits`, json(body)), {
+    getPricing: () => pricingRoute.GET(),
+    putPricing: (body: unknown, token?: string) =>
+      adminPricingRoute.PUT(
+        new Request(`${BASE}/api/admin/pricing`, {
+          ...json(body),
+          method: 'PUT',
+          headers: { 'content-type': 'application/json', ...bearer(token) },
+        }),
+      ),
+    postCredits: (userId: string, body: unknown, token?: string) =>
+      creditsRoute.POST(
+        new Request(`${BASE}/api/users/${userId}/credits`, {
+          ...json(body),
+          headers: { 'content-type': 'application/json', ...bearer(token) },
+        }),
+        {
         params: Promise.resolve({ userId }),
       }),
   };

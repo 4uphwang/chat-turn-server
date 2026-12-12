@@ -21,6 +21,10 @@ services:
       target: runner
     environment:
       DATABASE_URL: postgres://chat:chat@db:5432/chat
+      # 관리자 API(가격 변경, 충전, 정리 작업 실행) 토큰. 비워 두면 가격 변경은 닫혀 있다.
+      ADMIN_TOKEN: ${ADMIN_TOKEN:-}
+      # 데모·채점용: 충전과 정리 작업 실행을 토큰 없이 연다. 운영에서는 이 줄을 빼요(기본은 닫힘).
+      TEST_APIS_OPEN: "${TEST_APIS_OPEN:-true}"
     ports:
       - "${APP_PORT:-3000}:3000"
     depends_on:

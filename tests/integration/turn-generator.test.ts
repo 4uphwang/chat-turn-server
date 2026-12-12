@@ -35,7 +35,7 @@ describe('TurnGenerator', () => {
     async function run(behavior: ProviderBehavior) {
       await billing.addCredits('u1', 50, 'charge-1');
       const r = await billing.debitAndStartTurn({
-        userId: 'u1', conversationId: 'c1', idempotencyKey: 'k1', price: 10, owner: 'g1', leaseMs: config.leaseMs,
+        userId: 'u1', conversationId: 'c1', idempotencyKey: 'k1', owner: 'g1', leaseMs: config.leaseMs,
       });
       if (r.kind !== 'started') throw new Error('expected started');
       const events: SseEvent[] = [];

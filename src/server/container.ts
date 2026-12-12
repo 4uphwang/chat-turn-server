@@ -7,7 +7,9 @@ import { assertConfig, productionConfig, type AppConfig } from './config';
 import { createDb, type DbHandle } from './db/client';
 import { StreamHub } from './generation/stream-hub';
 import { TurnGenerator, type GeneratorHooks } from './generation/turn-generator';
+import { MIN_ADMIN_TOKEN_LENGTH } from './http/admin-auth';
 import { BillingRepo, type BillingHooks } from './repo/billing-repo';
+import { PricingRepo } from './repo/pricing-repo';
 import { TurnRepo } from './repo/turn-repo';
 import { CreditService } from './services/credit-service';
 import { sweepStaleTurns } from './services/stale-turn-sweeper';
@@ -18,6 +20,11 @@ export interface Container {
   db: DbHandle;
   billing: BillingRepo;
   turns: TurnRepo;
+  pricing: PricingRepo;
+  /** 관리자 API 토큰. undefined면 관리자 API는 닫혀 있다 */
+  adminToken: string | undefined;
+  /** 충전·정리 작업 API를 토큰 없이 연다(TEST_APIS_OPEN=true, 데모·채점용). 기본은 닫힘 */
+  testApisOpen: boolean;
   hub: StreamHub;
   generator: TurnGenerator;
   turnService: TurnService;
@@ -32,9 +39,15 @@ export function createContainer(o: {
   config: AppConfig;
   billingHooks?: BillingHooks;
   generatorHooks?: GeneratorHooks;
+  adminToken?: string;
+  /** 충전·정리 작업 API를 토큰 없이 열지. 부르는 쪽이 언제나 정한다(운영은 TEST_APIS_OPEN에서) */
+  testApisOpen: boolean;
   providerFor?: (behavior: ProviderBehavior) => AiProvider;
 }): Container {
   assertConfig(o.config);
+  if (o.adminToken !== undefined && o.adminToken.length < MIN_ADMIN_TOKEN_LENGTH) {
+    throw new Error(`ADMIN_TOKEN must be at least ${MIN_ADMIN_TOKEN_LENGTH} characters`);
+  }
   const db = createDb(o.databaseUrl);
   const billing = new BillingRepo(db, o.billingHooks);
   const turns = new TurnRepo(db);
@@ -47,6 +60,9 @@ export function createContainer(o: {
     db,
     billing,
     turns,
+    pricing: new PricingRepo(db),
+    adminToken: o.adminToken,
+    testApisOpen: o.testApisOpen,
     hub,
     generator,
     turnService: new TurnService({ billing, turns, hub, generator, config: o.config }),
@@ -67,7 +83,11 @@ export function getContainer(): Container {
   if (!globalStore[KEY]) {
     const databaseUrl = process.env.DATABASE_URL;
     if (!databaseUrl) throw new Error('DATABASE_URL is required');
-    globalStore[KEY] = createContainer({ databaseUrl, config: productionConfig });
+    // 빈 문자열도 "설정 안 함"으로 본다
+    const adminToken = process.env.ADMIN_TOKEN || undefined;
+    // 정확히 'true'일 때만 연다. 오타나 빈 값은 닫힘으로 남는다.
+    const testApisOpen = process.env.TEST_APIS_OPEN === 'true';
+    globalStore[KEY] = createContainer({ databaseUrl, config: productionConfig, adminToken, testApisOpen });
   }
   return globalStore[KEY];
 }

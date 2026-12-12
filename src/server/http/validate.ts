@@ -6,6 +6,8 @@ export const MAX_ID_LENGTH = 200;
 export const MAX_MESSAGE_LENGTH = 4000;
 /** 한 번에 넣는 충전의 상한(테스트용 API). 잔액 컬럼이 integer라 터무니없는 값은 500 대신 400으로 막는다. 누적 상한은 두지 않았다. */
 export const MAX_CREDIT_AMOUNT = 1_000_000;
+/** 1회 가격의 상한. 잔액·원장 컬럼이 integer라 터무니없는 값은 400으로 막는다 */
+export const MAX_PRICE_PER_TURN = 1_000_000;
 
 export type Parsed<T> = { ok: true; value: T } | { ok: false; error: string };
 
@@ -61,6 +63,15 @@ export function parseCredits(body: unknown): Parsed<{ amount: number; idempotenc
   }
   if (!isValidId(idempotency_key)) return { ok: false, error: `idempotency_key must be 1~${MAX_ID_LENGTH} characters` };
   return { ok: true, value: { amount, idempotencyKey: idempotency_key } };
+}
+
+export function parsePricing(body: unknown): Parsed<{ pricePerTurn: number }> {
+  if (!isRecord(body)) return { ok: false, error: 'body must be a JSON object' };
+  const { price_per_turn } = body;
+  if (!isInteger(price_per_turn) || price_per_turn < 1 || price_per_turn > MAX_PRICE_PER_TURN) {
+    return { ok: false, error: `price_per_turn must be an integer between 1 and ${MAX_PRICE_PER_TURN}` };
+  }
+  return { ok: true, value: { pricePerTurn: price_per_turn } };
 }
 
 /** 본문이 JSON이 아니면 undefined (→ 400) */

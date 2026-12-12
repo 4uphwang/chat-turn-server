@@ -67,6 +67,7 @@ stateDiagram-v2
 ```sql
 BEGIN;
 SELECT balance FROM wallets WHERE user_id = $user FOR UPDATE;      -- 없으면 402
+SELECT price_per_turn AS price FROM pricing;                        -- 지금의 1회 가격(관리자가 바꿈)
 SELECT … FROM turns WHERE user_id = $user AND idempotency_key = $key; -- 있으면 그 턴 반환, 차감 없음
 SELECT id FROM turns WHERE user_id = $user AND conversation_id = $conv
   AND status = 'generating';                                          -- 있으면 ROLLBACK → 409

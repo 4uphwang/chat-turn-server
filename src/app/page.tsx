@@ -3,6 +3,7 @@
 // 서버 코드는 부르지 않고 HTTP API와 shared/ 타입만 쓴다.
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { ActivityView, ProviderBehavior, SseEvent } from '@/shared/api-types';
+import type { ErrorCode } from '@/shared/error-codes';
 import styles from './page.module.css';
 
 type BehaviorType = ProviderBehavior['type'];
@@ -15,7 +16,8 @@ const BEHAVIORS: { type: BehaviorType; label: string }[] = [
   { type: 'hang', label: '멈춤 (시간 초과)' },
 ];
 
-const ERROR_TEXT: Record<string, string> = {
+// 모든 에러 코드에 문구가 있어야 한다(코드가 늘면 여기서 컴파일 오류)
+const ERROR_TEXT: Record<ErrorCode, string> = {
   PROVIDER_FAILED: '공급사 실패',
   PROVIDER_TIMEOUT: '공급사 시간 초과',
   TURN_TIMEOUT: '턴 전체 시간 초과',
@@ -24,7 +26,11 @@ const ERROR_TEXT: Record<string, string> = {
   INSUFFICIENT_BALANCE: '잔액 부족',
   TURN_IN_PROGRESS: '이 대화에서 앞 답을 만드는 중',
   VALIDATION_FAILED: '입력 오류',
+  NOT_FOUND: '없는 턴',
+  UNAUTHORIZED: '관리자 토큰이 맞지 않음',
 };
+
+const errorText = (code: string) => ERROR_TEXT[code as ErrorCode] ?? code;
 
 interface StreamLog {
   id: number;
@@ -33,6 +39,8 @@ interface StreamLog {
   message: string;
   conversationId: string;
   turnId: string | null;
+  /** 이 턴이 실제로 낸 금액(turn 이벤트의 cost). 가격이 바뀌어도 환불은 이 값이다 */
+  cost: number | null;
   text: string;
   outcome: { kind: 'queued'; waitingOnServer: boolean } | { kind: 'pending' } | { kind: 'done'; balance: number | null } | { kind: 'error'; code: string; refunded: boolean; balance: number | null } | { kind: 'cut' };
 }
@@ -66,13 +74,21 @@ export default function DemoPage() {
   const [lastSent, setLastSent] = useState<{ key: string; conversationId: string } | null>(null);
   // 'demo' 대화로 지금 받고 있는 요청 수. 화면 로그는 최근 몇 개만 남기므로 로그에서 유추하지 않는다.
   const [demoInFlight, setDemoInFlight] = useState(0);
+  // 지금의 1회 가격(GET /api/pricing). 관리자가 바꾸면 다음 턴부터 적용된다.
+  const [price, setPrice] = useState<number | null>(null);
+  const [adminToken, setAdminToken] = useState('');
+  const [newPrice, setNewPrice] = useState('');
   const controllers = useRef(new Set<AbortController>());
   const nextLogId = useRef(1);
 
   const refresh = useCallback(async () => {
     try {
-      const res = await fetch(`/api/users/${encodeURIComponent(userId)}/activity`, { cache: 'no-store' });
+      const [res, pricing] = await Promise.all([
+        fetch(`/api/users/${encodeURIComponent(userId)}/activity`, { cache: 'no-store' }),
+        fetch('/api/pricing', { cache: 'no-store' }),
+      ]);
       if (res.ok) setActivity(await res.json());
+      if (pricing.ok) setPrice((await pricing.json()).price_per_turn);
     } catch {
       // 서버가 잠시 내려가 있으면 다음 주기에 다시 읽는다
     }
@@ -112,7 +128,7 @@ export default function DemoPage() {
 
   const addLog = (out: Outgoing, outcome: StreamLog['outcome']): number => {
     const id = nextLogId.current++;
-    const fresh: StreamLog = { id, key: out.key, label: out.label, message: out.message, conversationId: out.conversationId, turnId: null, text: '', outcome };
+    const fresh: StreamLog = { id, key: out.key, label: out.label, message: out.message, conversationId: out.conversationId, turnId: null, cost: null, text: '', outcome };
     setLogs((all) => [fresh, ...all].slice(0, 10));
     return id;
   };
@@ -165,7 +181,7 @@ export default function DemoPage() {
         for (const e of parsed.events) {
           if (e.event === 'turn') {
             started = true;
-            update(id, (l) => ({ ...l, turnId: e.data.turn_id }));
+            update(id, (l) => ({ ...l, turnId: e.data.turn_id, cost: e.data.cost }));
             setLastSent({ key: out.key, conversationId: out.conversationId });
           }
           if (e.event === 'delta') update(id, (l) => ({ ...l, text: l.text + e.data.text }));
@@ -227,23 +243,57 @@ export default function DemoPage() {
     setNotice('연결을 끊었어요. 서버는 답을 끝까지 만들어요. 같은 키로 다시 보내면 이어서 받아요. 새로 보내면 대기열에서 기다렸다가 서버의 앞 답이 끝나면 나가요.');
   }
 
+  // 충전·정리 작업은 관리자 API. 서버가 TEST_APIS_OPEN=true면 토큰 없이도 되고, 아니면 위 관리자 토큰을 함께 보낸다.
+  const adminHeaders = (): Record<string, string> => (adminToken ? { authorization: `Bearer ${adminToken}` } : {});
+  const LOCKED = '관리자 전용이에요. 위 "관리자 토큰"에 서버의 ADMIN_TOKEN을 넣으세요(데모용 compose는 토큰 없이 열려 있어요).';
+
   async function charge() {
     try {
       const res = await fetch(`/api/users/${encodeURIComponent(userId)}/credits`, {
         method: 'POST',
-        headers: { 'content-type': 'application/json' },
+        headers: { 'content-type': 'application/json', ...adminHeaders() },
         body: JSON.stringify({ amount: 50, idempotency_key: newKey() }),
       });
-      setNotice(res.ok ? '50코인을 충전했어요.' : '충전하지 못했어요. 사용자 ID를 확인하세요.');
+      setNotice(res.ok ? '50코인을 충전했어요.' : res.status === 401 ? LOCKED : '충전하지 못했어요. 사용자 ID를 확인하세요.');
     } catch {
       setNotice('서버에 닿지 못했어요. 서버가 켜져 있는지 확인하세요.');
     }
     void refresh();
   }
 
+  async function savePrice() {
+    const value = Number(newPrice);
+    if (!Number.isInteger(value) || value < 1) {
+      setNotice('가격은 1 이상의 정수로 넣으세요.');
+      return;
+    }
+    try {
+      const res = await fetch('/api/admin/pricing', {
+        method: 'PUT',
+        headers: { 'content-type': 'application/json', authorization: `Bearer ${adminToken}` },
+        body: JSON.stringify({ price_per_turn: value }),
+      });
+      const body = await res.json();
+      if (res.ok) {
+        setPrice(body.price_per_turn);
+        setNotice(`1회 가격을 ${won(body.price_per_turn)}코인으로 바꿨어요. 다음 턴부터 적용되고, 이미 시작한 턴은 낸 만큼 그대로예요.`);
+      } else if (res.status === 401) {
+        setNotice('관리자 토큰이 맞지 않아요. 서버의 ADMIN_TOKEN과 같은 값을 넣으세요(설정하지 않았으면 가격을 바꿀 수 없어요).');
+      } else {
+        setNotice(`가격을 바꾸지 못했어요: ${body.message ?? body.code}`);
+      }
+    } catch {
+      setNotice('서버에 닿지 못했어요. 서버가 켜져 있는지 확인하세요.');
+    }
+  }
+
   async function sweep() {
     try {
-      const res = await fetch('/api/maintenance/sweep', { method: 'POST' });
+      const res = await fetch('/api/maintenance/sweep', { method: 'POST', headers: adminHeaders() });
+      if (res.status === 401) {
+        setNotice(LOCKED);
+        return;
+      }
       const body = await res.json();
       if (!res.ok) throw new Error(body.code);
       setNotice(body.swept > 0 ? `멈춘 턴 ${body.swept}개를 환불로 닫았어요.` : '임대가 끝난 진행 중 턴이 없어요.');
@@ -260,7 +310,7 @@ export default function DemoPage() {
     <main className={styles.page}>
       <header className={styles.header}>
         <div>
-          <h1 className={styles.title}>메시지 한 턴, 코인 10</h1>
+          <h1 className={styles.title}>메시지 한 턴, 코인 {price ?? '–'}</h1>
           <p className={styles.lede}>실패를 일부러 만들어 보고, 통장에서 돈이 맞는지 확인하세요.</p>
         </div>
         <div className={styles.wallet}>
@@ -277,6 +327,24 @@ export default function DemoPage() {
             <button type="button" onClick={sweep}>정리 작업 실행</button>
           </div>
         </div>
+        <form
+          className={styles.admin}
+          aria-label="관리자: 1회 가격"
+          onSubmit={(e) => {
+            e.preventDefault();
+            void savePrice();
+          }}
+        >
+          <label className={styles.field}>
+            <span>관리자 토큰</span>
+            <input type="password" autoComplete="off" value={adminToken} onChange={(e) => setAdminToken(e.target.value)} />
+          </label>
+          <label className={styles.field}>
+            <span>1회 가격 (지금 {price ?? '–'})</span>
+            <input type="number" min={1} step={1} value={newPrice} onChange={(e) => setNewPrice(e.target.value)} />
+          </label>
+          <button type="submit">가격 바꾸기</button>
+        </form>
       </header>
 
       <div className={styles.columns}>
@@ -376,7 +444,7 @@ export default function DemoPage() {
               <li key={t.turn_id} data-status={t.status}>
                 <span className={styles.turnId}>{shortId(t.turn_id)}</span>
                 <span>{statusText(t.status)}</span>
-                <span className={styles.reason}>{t.failure_reason ? ERROR_TEXT[t.failure_reason] : ''}</span>
+                <span className={styles.reason}>{t.failure_reason ? errorText(t.failure_reason) : ''}</span>
               </li>
             ))}
           </ul>
@@ -386,7 +454,7 @@ export default function DemoPage() {
   );
 }
 
-function describe({ outcome, turnId }: StreamLog): string {
+function describe({ outcome, turnId, cost }: StreamLog): string {
   switch (outcome.kind) {
     case 'queued':
       return outcome.waitingOnServer
@@ -399,9 +467,9 @@ function describe({ outcome, turnId }: StreamLog): string {
     case 'cut':
       return '연결 끊김 (턴이 시작됐다면 서버는 계속 만들어요. 같은 키로 다시 보내면 이어 받아요)';
     case 'error': {
-      const what = ERROR_TEXT[outcome.code] ?? outcome.code;
+      const what = errorText(outcome.code);
       // 턴이 시작된 뒤의 서버 오류는 이미 차감됐고, 진행 중으로 남은 턴을 정리 작업이 곧 환불한다
-      const money = outcome.refunded ? '10코인 환불' : turnId ? '차감됨, 정리 작업이 곧 환불해요' : '차감 없음';
+      const money = outcome.refunded ? `${cost ?? ''}코인 환불` : turnId ? '차감됨, 정리 작업이 곧 환불해요' : '차감 없음';
       return `${what}, ${money}${outcome.balance === null ? '' : `, 잔액 ${won(outcome.balance)}`}`;
     }
   }

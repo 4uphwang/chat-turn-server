@@ -19,7 +19,7 @@ export interface StartTurnInput {
 }
 
 export type StartTurnOutcome =
-  | { kind: 'insufficient'; balance: number }
+  | { kind: 'insufficient'; balance: number; pricePerTurn: number }
   | { kind: 'in_progress'; turnId: string; balance: number }
   | { kind: 'stream'; events: AsyncIterable<SseEvent> };
 
@@ -47,7 +47,6 @@ export class TurnService {
       userId: input.userId,
       conversationId: input.conversationId,
       idempotencyKey: input.idempotencyKey,
-      price: config.pricePerTurn,
       owner,
       leaseMs: config.leaseMs,
     });

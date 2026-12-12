@@ -15,6 +15,13 @@
       "when": 1797066721583,
       "tag": "0001_one_generating_per_conversation",
       "breakpoints": true
+    },
+    {
+      "idx": 2,
+      "version": "7",
+      "when": 1797072583589,
+      "tag": "0002_pricing",
+      "breakpoints": true
     }
   ]
 }

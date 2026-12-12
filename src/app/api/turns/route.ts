@@ -15,6 +15,7 @@ export const POST = withJsonErrors(async (request: Request): Promise<Response> =
     case 'insufficient':
       return jsonError(402, ErrorCode.INSUFFICIENT_BALANCE, 'balance is lower than the price of one turn', {
         balance: result.balance,
+        price_per_turn: result.pricePerTurn,
       });
     case 'in_progress':
       return jsonError(409, ErrorCode.TURN_IN_PROGRESS, 'an answer is still being generated in this conversation', {

@@ -13,10 +13,10 @@ describe('stale-turn-sweeper', () => {
     for (const user of ['u1', 'u2', 'u3']) {
       await billing.addCredits(user, 50, `c-${user}`);
       for (const key of ['k1', 'k2']) {
-        await billing.debitAndStartTurn({ userId: user, conversationId: key, idempotencyKey: key, price: 10, owner: 'g', leaseMs: 1 });
+        await billing.debitAndStartTurn({ userId: user, conversationId: key, idempotencyKey: key, owner: 'g', leaseMs: 1 });
       }
     }
-    await billing.debitAndStartTurn({ userId: 'u1', conversationId: 'live', idempotencyKey: 'live', price: 10, owner: 'g', leaseMs: 60_000 });
+    await billing.debitAndStartTurn({ userId: 'u1', conversationId: 'live', idempotencyKey: 'live', owner: 'g', leaseMs: 60_000 });
     await new Promise((r) => setTimeout(r, 10));
 
     const [a, b] = await Promise.all([sweepStaleTurns({ billing, turns }), sweepStaleTurns({ billing, turns })]);
@@ -33,7 +33,7 @@ describe('stale-turn-sweeper', () => {
     await billing.addCredits('u1', 50, 'c-u1');
     const ids: string[] = [];
     for (const key of ['k1', 'k2', 'k3']) {
-      const r = await billing.debitAndStartTurn({ userId: 'u1', conversationId: key, idempotencyKey: key, price: 10, owner: 'g', leaseMs: 1 });
+      const r = await billing.debitAndStartTurn({ userId: 'u1', conversationId: key, idempotencyKey: key, owner: 'g', leaseMs: 1 });
       if (r.kind === 'started') ids.push(r.turn.id);
     }
     await new Promise((r) => setTimeout(r, 10));
