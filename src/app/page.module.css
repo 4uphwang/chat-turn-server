@@ -234,6 +234,23 @@
   border-left-color: var(--out);
 }
 
+.logAsk {
+  max-width: 85%;
+  margin: 6px 0 8px auto;
+  padding: 6px 10px;
+  width: fit-content;
+  border-radius: 10px 10px 2px 10px;
+  background: #dde7f3;
+  color: var(--ink);
+  overflow-wrap: anywhere;
+}
+
+.log[data-outcome='queued'] {
+  border-left-color: var(--muted);
+  border-left-style: dotted;
+  color: var(--muted);
+}
+
 .log[data-outcome='cut'] {
   border-left-color: var(--muted);
   border-left-style: dashed;

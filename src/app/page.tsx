@@ -30,10 +30,11 @@ interface StreamLog {
   id: number;
   key: string;
   label: string;
+  message: string;
   conversationId: string;
   turnId: string | null;
   text: string;
-  outcome: { kind: 'pending' } | { kind: 'done'; balance: number | null } | { kind: 'error'; code: string; refunded: boolean; balance: number | null } | { kind: 'cut' };
+  outcome: { kind: 'queued'; waitingOnServer: boolean } | { kind: 'pending' } | { kind: 'done'; balance: number | null } | { kind: 'error'; code: string; refunded: boolean; balance: number | null } | { kind: 'cut' };
 }
 
 const shortId = (id: string | null) => (id ? id.slice(0, 8) : '…');
@@ -85,11 +86,39 @@ export default function DemoPage() {
     return { type: behavior };
   };
 
-  async function send(key: string, label: string, conversationId = 'demo') {
+  interface Outgoing {
+    key: string;
+    label: string;
+    userId: string;
+    conversationId: string;
+    message: string;
+    behavior: ProviderBehavior;
+  }
+  interface Queued {
+    logId: number;
+    out: Outgoing;
+  }
+
+  const outgoing = (key: string, label: string, conversationId = 'demo'): Outgoing => ({
+    key, label, userId, conversationId, message, behavior: providerBehavior(),
+  });
+
+  const addLog = (out: Outgoing, outcome: StreamLog['outcome']): number => {
     const id = nextLogId.current++;
+    const fresh: StreamLog = { id, key: out.key, label: out.label, message: out.message, conversationId: out.conversationId, turnId: null, text: '', outcome };
+    setLogs((all) => [fresh, ...all].slice(0, 10));
+    return id;
+  };
+
+  // 보낼 메시지 대기열(이 화면의 대화 'demo'). 앞 답이 끝나면 맨 앞 것을 자동으로 보낸다.
+  const [queue, setQueue] = useState<Queued[]>([]);
+  const [paused, setPaused] = useState(false);
+
+  // onBusy: 서버가 409(같은 대화에 아직 만드는 중인 답)로 거절했을 때. 대기열이 다시 기다리게 한다.
+  async function send(out: Outgoing, logId?: number, onBusy?: () => void) {
+    const id = logId ?? addLog(out, { kind: 'pending' });
+    if (logId !== undefined) update(id, (l) => ({ ...l, outcome: { kind: 'pending' } }));
     setNotice(null);
-    const fresh: StreamLog = { id, key, label, conversationId, turnId: null, text: '', outcome: { kind: 'pending' } };
-    setLogs((all) => [fresh, ...all].slice(0, 8));
     const controller = new AbortController();
     controllers.current.add(controller);
     try {
@@ -97,16 +126,21 @@ export default function DemoPage() {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
         body: JSON.stringify({
-          user_id: userId,
-          conversation_id: conversationId,
-          message,
-          idempotency_key: key,
-          provider_behavior: providerBehavior(),
+          user_id: out.userId,
+          conversation_id: out.conversationId,
+          message: out.message,
+          idempotency_key: out.key,
+          provider_behavior: out.behavior,
         }),
         signal: controller.signal,
       });
       if (!res.ok || !res.body) {
         const body = await res.json();
+        if (body.code === 'TURN_IN_PROGRESS' && onBusy) {
+          update(id, (l) => ({ ...l, outcome: { kind: 'queued', waitingOnServer: true } }));
+          onBusy();
+          return;
+        }
         update(id, (l) => ({ ...l, outcome: { kind: 'error', code: body.code, refunded: false, balance: body.balance ?? null } }));
         return;
       }
@@ -121,7 +155,7 @@ export default function DemoPage() {
         for (const e of parsed.events) {
           if (e.event === 'turn') {
             update(id, (l) => ({ ...l, turnId: e.data.turn_id }));
-            setLastKey(key); // "같은 키로 다시"는 턴이 실제로 시작된 요청의 키를 쓴다
+            setLastKey(out.key); // "같은 키로 다시"는 턴이 실제로 시작된 요청의 키를 쓴다
           }
           if (e.event === 'delta') update(id, (l) => ({ ...l, text: l.text + e.data.text }));
           if (e.event === 'done') update(id, (l) => ({ ...l, outcome: { kind: 'done', balance: e.data.balance } }));
@@ -142,25 +176,40 @@ export default function DemoPage() {
     }
   }
 
-  // 보통 채팅 앱처럼, 이 화면이 답을 받는 동안에는 같은 대화에 새로 보내지 않는다.
-  // 서버의 409 규칙은 이 잠금이 없는 곳(다른 기기, 연결을 끊고 돌아온 화면)을 막는다.
+  // 이 화면이 'demo' 대화의 답을 받는 중인가
   const receiving = logs.some((l) => l.conversationId === 'demo' && l.outcome.kind === 'pending');
+
+  useEffect(() => {
+    if (receiving || paused || queue.length === 0) return;
+    const [head, ...rest] = queue;
+    setQueue(rest);
+    void send(head.out, head.logId, () => {
+      // 연결을 끊었거나 다른 기기에서 보낸 답이 서버에서 아직 만들어지는 중: 맨 앞으로 되돌리고 1초 뒤 다시
+      setQueue((q) => [head, ...q]);
+      setPaused(true);
+      setTimeout(() => setPaused(false), 1000);
+    });
+    // send는 매 렌더 새로 만들어지지만, 대기열을 꺼내는 시점은 이 세 값으로만 정한다
+  }, [receiving, paused, queue]);
 
   const newKey = () => `demo-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
 
+  // 보통 채팅 앱처럼: 새 메시지는 늘 대기열로 간다. 받는 중이 아니면 바로 나가고, 받는 중이면 앞 답이 끝난 뒤 나간다
   function sendNew() {
-    void send(newKey(), '새로 보내기');
+    const out = outgoing(newKey(), '새로 보내기');
+    const logId = addLog(out, { kind: 'queued', waitingOnServer: false });
+    setQueue((q) => [...q, { logId, out }]);
   }
 
   // 두 기기가 각자 다른 대화에서 동시에 보낸다(상황 4). 같은 대화였다면 진행 중 턴 규칙이 먼저 막는다.
   function sendTwo() {
-    void send(newKey(), '기기 A', 'demo-device-a');
-    void send(newKey(), '기기 B', 'demo-device-b');
+    void send(outgoing(newKey(), '기기 A', 'demo-device-a'));
+    void send(outgoing(newKey(), '기기 B', 'demo-device-b'));
   }
 
   function disconnect() {
     for (const c of controllers.current) c.abort();
-    setNotice('연결을 끊었어요. 서버는 답을 끝까지 만들어요. 같은 키로 다시 보내면 이어서 받고, 새로 보내면 앞 답이 끝날 때까지 409로 거절돼요.');
+    setNotice('연결을 끊었어요. 서버는 답을 끝까지 만들어요. 같은 키로 다시 보내면 이어서 받아요. 새로 보내면 대기열에서 기다렸다가 서버의 앞 답이 끝나면 나가요.');
   }
 
   async function charge() {
@@ -229,10 +278,10 @@ export default function DemoPage() {
             )}
           </fieldset>
           <div className={styles.actions}>
-            <button type="button" className={styles.primary} onClick={sendNew} disabled={receiving}>
-              {receiving ? '답 받는 중' : '보내기'}
+            <button type="button" className={styles.primary} onClick={sendNew}>
+              {queue.length > 0 ? `보내기 (대기 ${queue.length})` : '보내기'}
             </button>
-            <button type="button" onClick={() => lastKey && void send(lastKey, '같은 키로 다시')} disabled={!lastKey}>
+            <button type="button" onClick={() => lastKey && void send(outgoing(lastKey, '같은 키로 다시'))} disabled={!lastKey}>
               같은 키로 다시 보내기
             </button>
             <button type="button" onClick={sendTwo}>동시에 2건 보내기</button>
@@ -247,6 +296,7 @@ export default function DemoPage() {
                 <p className={styles.logMeta}>
                   {log.label}, 턴 {shortId(log.turnId)}, 키 {log.key.slice(-4)}
                 </p>
+                <p className={styles.logAsk}>{log.message}</p>
                 <p className={styles.logText}>{log.text || (log.outcome.kind === 'pending' ? '기다리는 중' : '')}</p>
                 <p className={styles.logOutcome}>{describe(log.outcome)}</p>
               </li>
@@ -313,6 +363,10 @@ export default function DemoPage() {
 
 function describe(outcome: StreamLog['outcome']): string {
   switch (outcome.kind) {
+    case 'queued':
+      return outcome.waitingOnServer
+        ? '대기 중: 서버가 이 대화의 앞 답을 아직 만드는 중(409). 끝나면 자동으로 보내요'
+        : '대기 중: 앞 답이 끝나면 자동으로 보내요';
     case 'pending':
       return '받는 중';
     case 'done':
