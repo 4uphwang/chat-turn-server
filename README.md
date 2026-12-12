@@ -1,0 +1,189 @@
+# 코인 차감 AI 채팅 — 메시지 한 턴 서버
+
+메시지 한 번에 코인 10을 내고, AI 답을 SSE로 한 글자씩 받는 서버예요.
+공급사가 끊기거나, 사용자가 다시 보내거나, 서버가 죽어도 **잔액과 원장이 맞도록** 만드는 데 집중했어요.
+
+- 스택: Next.js 16 App Router(`next start`, Node 런타임) · Drizzle ORM · Postgres 16 · Vitest · docker compose
+- 설계 메모: [docs/DESIGN.md](docs/DESIGN.md) · AI 도구 메모: [docs/AI_NOTES.md](docs/AI_NOTES.md)
+
+## 1. 실행과 테스트
+
+```bash
+docker compose up --build          # http://localhost:3000 (마이그레이션 후 서버 시작)
+docker compose run --rm test       # 전체 테스트 + 커버리지 (테스트 전용 DB chat_test)
+```
+
+로컬에서 직접 돌릴 때(Node 24):
+
+```bash
+docker compose up -d db
+npm ci
+DATABASE_URL=postgres://chat:chat@localhost:54329/chat npm run db:migrate
+DATABASE_URL=postgres://chat:chat@localhost:54329/chat npm run dev
+npm test                           # 기본 DATABASE_URL = …/chat_test
+```
+
+포트를 바꾸려면 `DB_PORT`, `APP_PORT` 환경 변수를 쓰세요. 정리 작업을 손으로 한 번 돌리려면 `npm run sweep`이에요.
+
+### API
+
+| | 메서드·경로 | 입력 | 응답 |
+|---|---|---|---|
+| A1 | `POST /api/turns` | `{user_id, conversation_id, message, idempotency_key, provider_behavior?}` | SSE `turn` → `delta…` → `done` 또는 `error` |
+| A2 | `GET /api/turns/{turnId}` | | `{turn_id, status, cost, body, failure_reason, refunded}` |
+| A3 | `GET /api/users/{userId}/balance` | | `{user_id, balance}` (지갑이 없으면 0) |
+| A4 | `POST /api/users/{userId}/credits` | `{amount, idempotency_key}` | `{balance, applied}` (같은 키는 한 번만 반영, 다시 오면 `applied:false`) |
+| A5 | `POST /api/maintenance/sweep` | | `{swept}` |
+
+```bash
+curl -X POST localhost:3000/api/users/u1/credits -H 'content-type: application/json' \
+  -d '{"amount":50,"idempotency_key":"charge-1"}'
+curl -N -X POST localhost:3000/api/turns -H 'content-type: application/json' \
+  -d '{"user_id":"u1","conversation_id":"c1","message":"안녕","idempotency_key":"k1","provider_behavior":{"type":"slow"}}'
+```
+
+`provider_behavior`는 가짜 공급사 동작을 고르는 테스트·데모 전용 입력이에요: `ok`(기본) · `fail-before-first-token`(`fail_times`) · `disconnect-after-n`(`n`, 기본 5) · `hang` · `slow`.
+
+| 에러 코드 | 언제 | 전달 |
+|---|---|---|
+| `VALIDATION_FAILED` | 입력 누락·형식 오류 | 400 JSON, 돈은 안 움직임 |
+| `INSUFFICIENT_BALANCE` | 잔액 < 10 | 402 JSON `{code, message, balance}` |
+| `NOT_FOUND` | 없는 턴(uuid가 아닌 id 포함) | 404 JSON |
+| `PROVIDER_FAILED` | 공급사 실패(첫 글자 전 실패는 1회 다시 시도한 뒤) | SSE `error`, 전액 환불 |
+| `PROVIDER_TIMEOUT` | 다음 글자가 10초 안에 안 옴 | SSE `error`, 전액 환불 |
+| `TURN_TIMEOUT` | 턴 전체가 120초를 넘음 | SSE `error`, 전액 환불 |
+| `LEASE_EXPIRED` | 정리 작업이 멈춘 턴을 닫음 | SSE `error`, 전액 환불 |
+| `INTERNAL_ERROR` | 예상 못 한 서버 오류(DB 끊김 등) | SSE `error`, `refunded:false`. 턴은 임대가 끝나면 정리 작업이 환불 |
+
+## 2. 구조
+
+```mermaid
+flowchart TB
+  ROUTE["src/app/api/**/route.ts<br/>검증 → 서비스 호출 → 응답"]
+  INST["src/instrumentation.ts<br/>정리 작업 주기 실행"]
+  CLI["scripts/sweep-stale-turns.ts"]
+  SHARED["src/shared/<br/>error-codes · turn-status · api-types"]
+  subgraph SERVER["src/server/ (Next를 import하지 않음)"]
+    CONT["container.ts<br/>조립 지점"]
+    SVC["services/<br/>turn-service · credit-service · stale-turn-sweeper"]
+    GEN["generation/<br/>TurnGenerator · StreamHub"]
+    AIP["ai-provider/<br/>fake-ai-provider"]
+    REPO["repo/<br/>billing-repo ★ · turn-repo"]
+  end
+  PG[("Postgres 16")]
+  ROUTE --> CONT
+  INST --> CONT
+  CLI --> SVC
+  CONT --> SVC
+  SVC --> REPO
+  SVC --> GEN
+  GEN --> AIP
+  GEN --> REPO
+  REPO --> PG
+  SERVER -.-> SHARED
+```
+
+- **돈은 `src/server/repo/billing-repo.ts`에서만 움직여요.** 차감·완료·환불·충전 SQL이 모두 이 파일에 문장 그대로 있어요.
+- **생성은 요청 연결과 분리돼 있어요.** `TurnGenerator`가 끝까지 생성하고, SSE 응답은 `StreamHub`의 구독자일 뿐이에요.
+- 끝 상태(완료·환불)로 가는 길은 `status='generating'` 조건부 UPDATE 하나뿐이에요.
+- 표는 셋이에요: `wallets`(잔액), `turns`(턴 상태·본문·임대), `ledger_entries`(충전 +, 차감 −, 환불 +). 언제나 **원장 합계 = 잔액**이고, 모든 테스트가 끝날 때마다 이걸 검사해요.
+
+## 3. 판단거리 D1~D5
+
+### D1. 사용자가 응답 도중 화면을 닫으면 → 끝까지 생성·저장·과금
+
+서버는 사용자가 일부러 닫은 것과 네트워크 끊김을 구분할 수 없어서, 생성을 연결과 분리해 끝까지 저장·과금했어요. 기준은 책임 경계예요. 서버가 끝까지 만들어 저장했으면 못 본 부분은 같은 키로 다시 받거나 나중에 볼 수 있으니 과금하고, 공급사·서버 실패로 완성하지 못했으면 환불해요.
+
+- 이유: 둘 다 "연결 중단"으로만 보여요. 지하철·앱 전환 같은 의도치 않은 끊김에도 답을 잃지 않고, 같은 키 재전송(S2)이나 `GET /api/turns/{id}`로 이어 볼 수 있어요. 전달이 시작된 답을 제공된 것으로 봐야 "다 읽고 닫아서 환불받는" 악용이 없어요. 공급사 비용도 이미 들었어요.
+- 버린 선택지: 멈추고 환불(답을 잃고 악용 가능), N초 안에 다시 안 붙으면 환불(타이머·상태가 늘고 N초만 기다리면 같은 악용).
+- 남는 위험: 정말 취소하고 싶은 사용자를 위한 취소 API는 없어요(5장).
+
+### D2. 공급사가 도중에 끊기면 → 전액 환불, 첫 글자 전 실패만 1회 자동 재시도
+
+공급사나 서버 문제로 답을 다 못 보여 줬으면 서비스 책임이라 전액 환불해요. 첫 글자 전 실패는 사용자에게 보인 게 없어서 서버가 한 번 다시 부르고, 그래도 실패하면 환불해요.
+
+- 이유: 답 길이를 미리 몰라서 "절반"을 잴 기준이 없어요. S1·S3·S6이 모두 "완료가 아니면 전액 환불" 한 규칙이 돼 원장 검증이 단순해요. 첫 글자 전 재시도는 차감·원장·임대를 그대로 둔 채 같은 턴 안에서 해요.
+- 버린 선택지: 부분 과금(비율 기준이 없고 계산 규칙이 늘어요), 끊긴 곳부터 이어 받기(공급사마다 지원이 달라요), 글자가 나온 뒤 자동 재시도(다시 만든 문장이 달라 이미 보여 준 글자를 지우는 이벤트가 필요해요. 이벤트 4종 밖이라 확장 아이디어로 남겼어요).
+- 남는 위험: 끊기기 전까지 든 공급사 비용은 서비스가 부담해요.
+
+### D3. 차감 시점 → 먼저 차감, 실패하면 환불
+
+잔액이 같은 DB 안에 있어서 차감·턴 생성·원장 기록을 한 트랜잭션으로 묶고, 먼저 차감하고 실패하면 환불하게 했어요. 그래서 동시 두 건 중 정확히 한 건만 입구를 통과해요. 결제가 외부 시스템이라 한 트랜잭션으로 묶을 수 없다면 예약 후 확정이 맞다고 봐요.
+
+- 버린 선택지: 완료 시 차감(두 건 다 생성한 뒤 한 건은 낼 돈이 없는데 답은 이미 보여 줌), 예약 후 확정(잔액이 "전체"와 "쓸 수 있는" 둘로 나뉘어 원장 검증만 복잡해져요).
+- 남는 위험: 실패한 턴은 원장에 차감·환불 한 쌍이 남고, 잔액이 잠깐 줄었다 돌아와요. 환불 경로가 반드시 돌아야 해서 정리 작업이 이를 보장해요.
+
+### D4. 「멈췄다」의 기준 → DB 시계 기준 임대 만료 + 턴 전체 상한
+
+생성 쪽이 DB 시계 기준 임대를 5초마다 늘리고, 15초 동안 소식이 없는 턴만 멈춘 것으로 봐요. 잘못 판단해도 완료와 환불이 모두 "아직 진행 중일 때만" 조건부 UPDATE라 한쪽만 이겨서 돈은 맞고, 남는 손해는 사용자가 답 대신 환불을 받는 것뿐이에요. 연장만 끝없이 이어지는 경우는 턴 전체 상한으로 끊어요.
+
+- 이유: 정리 작업의 환불 UPDATE가 `lease_expires_at < now()`를 그 순간 다시 확인해서, 후보로 고른 뒤 연장된 턴은 건드리지 않아요. 연장이 0행이면(이미 닫힘) 생성기는 바로 멈추고 쓰지 않아요. 임대는 정할 때도 비교할 때도 `now()`만 써서 앱 서버 간 시계 차이가 끼지 않아요.
+- 전체 상한 `MAX_TURN_MS`(120초): 글자가 시간 초과에 안 걸릴 만큼 아주 느리게 계속 오면 임대가 끝없이 연장돼요. 상한을 넘으면 `TURN_TIMEOUT`으로 전액 환불해요.
+- 버린 선택지: 시작 후 N초 고정 타임아웃만(느린 정상 응답을 오판해요).
+- 남는 위험: 연장이 정말 15초 넘게 늦으면 살아 있는 답을 잃어요(돈은 맞고 손해는 서비스 쪽). `lease_owner`는 지금은 턴을 이어받는 경로가 없어서 미리 넣어 둔 방어(펜싱 토큰)예요.
+
+### D5. 동시성 장치 → 행 잠금 + 유니크 인덱스 + 조건부 UPDATE (READ COMMITTED)
+
+돈과 기록이 같은 Postgres에 있어서 지갑 행 잠금, 유니크 인덱스, 조건부 UPDATE 세 가지로 막았어요. 셋 다 기본 격리 수준(READ COMMITTED)에서 동작해서, 재시도 루프가 필요한 SERIALIZABLE이나 트랜잭션 밖에 있는 Redis 락은 고르지 않았어요.
+
+- 버린 선택지: SERIALIZABLE(모든 트랜잭션에 재시도 루프), 낙관적 잠금(잔액처럼 경합이 잦은 행에서 재시도가 많아요), Redis 락(돈과 다른 저장소라 한 트랜잭션으로 못 묶어요), advisory lock(행 잠금과 같은 일인데 무엇을 잠그는지 덜 보여요), 정리 작업의 `SKIP LOCKED`(생성 쪽과 겹치는 순간을 건너뛰어 S5 경합이 테스트에서 재현되지 않아요).
+- 남는 위험: DB 하나를 전제로 해요. 같은 사용자의 동시 요청은 한 줄로 서요(다른 사용자끼리는 기다리지 않아요).
+
+## 4. 상황별 처리와 테스트
+
+| 상황 | 처리 | 테스트 |
+|---|---|---|
+| S1 스트리밍 도중 공급사 끊김 | 실패를 감지해 같은 트랜잭션에서 턴 `refunded` + 잔액 +10 + 원장 refund. 첫 글자 전 실패는 1회 다시 시도 | `tests/scenarios/s1-provider-disconnect.test.ts` |
+| S2 네트워크가 끊겨 같은 요청 재전송 | 같은 키 조회가 잔액 확인보다 먼저. 진행 중이면 같은 턴에 다시 붙어 지금까지 글자를 한 번에 받고, 끝났으면 저장된 결과 | `s2-client-retry.test.ts` |
+| S3 본문 저장 후 「완료」 전 서버 다운 | 아래 해석 참고 | `s3-crash-before-complete.test.ts` |
+| S4 잔액 1회분, 두 기기 동시 전송 | 지갑 `FOR UPDATE`로 한 줄로 세워 한 건만 통과, 다른 건은 402 | `s4-concurrent-low-balance.test.ts` |
+| S5 처리 쪽과 정리 쪽의 동시 환불 | 조건부 UPDATE로 한쪽만 1행, 환불 부분 유니크가 최종 방어 | `s5-concurrent-refund.test.ts` |
+| S6 재시작 뒤 「진행 중」으로 멈춘 턴 | 정리 작업이 임대 만료 턴을 `LEASE_EXPIRED`로 환불 | `s6-stuck-after-restart.test.ts` |
+| D4 전체 상한 | 느리지만 살아 있는 답을 120초에서 끊고 환불 | `d4-max-turn-timeout.test.ts` |
+
+**동시성 테스트가 "실제로 겹쳤다"는 증명**: S4와 S5는 한쪽이 잠금을 쥔 채 멈춘 사이에 감시 커넥션으로 `pg_stat_activity`를 읽어, 다른 쪽이 `wait_event_type = 'Lock'`으로 기다리는 것을 확인해요. 결과만 맞고 실제로는 순서대로 돌았을 가능성을 지우기 위해서예요.
+
+### S3 해석: 「본문 저장 후 완료 전 다운」
+
+본문과 `completed`를 **같은 UPDATE 한 문장**에 넣어서 "DB에 본문은 있는데 미완료"인 상태 자체가 생기지 않게 했어요. 그래서 다운 지점을 완료 커밋 앞뒤 둘로 나눠 다뤄요.
+
+- **완료 커밋 전**(본문은 메모리에만 있음): 턴은 `generating`으로 남고, 임대가 끝나면 정리 작업이 전액 환불해요(D2와 같은 원칙).
+- **완료 커밋 후, `done`을 보내기 전**: 턴은 완료 그대로예요. 앱이 같은 키로 다시 보내면 저장된 본문과 `done`을 받아요(과금 유지, D1과 같은 원칙). 정리 작업은 완료된 턴을 건드리지 않아요.
+
+## 5. 과제 문서와 달라진 점
+
+- 경로 앞에 `/api`가 붙어요(Next.js 라우트 규칙).
+- `POST /api/turns`에 테스트·데모 전용 `provider_behavior`를 받아요.
+- 400·402·404는 스트림을 열기 전에 JSON으로 답해요(SSE가 아님).
+- `GET /api/turns/{id}`에 `refunded` 필드를 더했어요(`status = 'refunded'`와 같음).
+- 완료된 턴을 같은 키로 다시 보내면 `turn` + 저장된 본문(`delta` 하나) + `done`을 받아요.
+- 같은 키에 `message`나 `conversation_id`가 달라도 기존 턴을 그대로 돌려줘요. 키가 요청의 정체성이에요.
+- 예상 못 한 서버 오류용 `INTERNAL_ERROR`를 더했어요. 이게 없으면 DB가 끊겼을 때 스트림이 끝나지 않고 매달려요.
+
+## 6. 운영 전제
+
+- **서버리스 환경은 대상이 아니에요.** 생성이 요청 연결과 분리돼 응답이 끝난 뒤에도 돌아야 해서, 오래 사는 Node 프로세스(`next start`)를 전제로 해요.
+- **테스트 DB를 분리했어요.** `docker/initdb`가 `chat_test`를 따로 만들고, 테스트는 매번 표를 비우고 시작해요. 앱 DB(`chat`)는 건드리지 않아요.
+- 정리 작업은 세 군데서 돌 수 있어요: 서버 안 주기 실행(`instrumentation.ts`, 5초), API(`POST /api/maintenance/sweep`), CLI(`npm run sweep`). 여러 개가 겹쳐도 환불은 조건부 UPDATE라 한 번만 일어나요.
+
+## 7. 테스트와 커버리지
+
+- 테스트 파일 18개, 테스트 99개. 단위(설정·가짜 공급사·허브·큐) / 통합(실제 Postgres로 `billing-repo`, 생성기, 정리 작업, API 검증) / 시나리오(S1~S6, D4 상한).
+- 모든 테스트가 끝날 때 **원장 합계 = 잔액**, **상태별 불변식**(완료면 본문 있음, 진행 중이면 임대 있음 등)을 검사해요.
+- 커버리지 관문: `src/server/**` 줄·분기·함수·문장 **100%**(표 선언뿐인 `schema.ts`만 제외). `v8 ignore` 주석은 **0개**예요. 관문을 못 넘으면 `docker compose run --rm test`가 실패해요.
+- 동시성 확인: 시작·환불 100쌍 동시 실행과 정리 작업 2개 동시 실행에서 데드락 0건.
+
+## 8. 못 한 부분과 하려면
+
+| 못 한 것 | 하려면 |
+|---|---|
+| 사용자가 직접 취소하는 API | `POST /api/turns/{id}/cancel`이 `lease_owner` 없이 조건부 UPDATE로 환불하고, 생성기는 다음 연장에서 0행을 보고 멈춤. 과금 여부는 D1 원칙(제공 개시 후 취소는 과금)으로 정책 결정 필요 |
+| 앱 서버 여러 대에서 진행 중 턴 재구독 | 지금 허브는 프로세스 메모리라, 다른 서버로 간 재전송은 DB 폴링 경로를 타고 글자 단위로는 못 받아요. 글자를 Postgres `LISTEN/NOTIFY`나 별도 브로커로 나누면 돼요 |
+| 연장이 15초 넘게 늦어 살아 있는 답을 잃는 경우 | 돈은 맞지만 답을 잃어요. 이어받기 경로를 만들면 `lease_owner` 펜싱 토큰이 옛 생성기의 쓰기를 막아요 |
+| 인증·요청 제한 | `user_id`를 본문으로 받아요. 실제로는 세션에서 꺼내고 사용자별 요청 제한을 둬야 해요 |
+| 오래된 원장 정리 | 원장은 계속 쌓여요. 기간별 잔액 스냅샷을 두고 그 뒤만 합산하면 돼요 |
+
+## 9. 확장 아이디어
+
+- **못 본 답 "안 읽음" 표시**: 끝까지 생성됐지만 연결이 끊겨 다 못 본 답에 표시를 남겨, 다음 방문 때 이어 보게 해요(재참여). 읽은 위치를 기록해야 해요.
+- **글자가 나온 뒤 자동 재시도**: 다시 만든 문장으로 바꿔치기하려면 이미 보여 준 글자를 지우는 이벤트(`reset`)가 필요해요.
