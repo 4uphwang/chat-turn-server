@@ -1,0 +1,169 @@
+import { describe, expect, it } from 'vitest';
+import type { AiProvider } from '@/server/ai-provider/ai-provider';
+import { createFakeAiProvider, FAKE_RESPONSE } from '@/server/ai-provider/fake-ai-provider';
+import { testConfig, type AppConfig } from '@/server/config';
+import { StreamHub } from '@/server/generation/stream-hub';
+import { TurnGenerator } from '@/server/generation/turn-generator';
+import { BillingRepo } from '@/server/repo/billing-repo';
+import { TurnRepo } from '@/server/repo/turn-repo';
+import type { ProviderBehavior, SseEvent } from '@/shared/api-types';
+import { useTestDb } from '../helpers/db';
+
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+describe('TurnGenerator', () => {
+  const handle = useTestDb();
+  const turns = new TurnRepo(handle);
+
+  function setup(config: AppConfig = testConfig, billing = new BillingRepo(handle)) {
+    const hub = new StreamHub();
+    const calls = { providers: 0, streams: 0 };
+    const providerFor = (b: ProviderBehavior): AiProvider => {
+      calls.providers += 1;
+      const p = createFakeAiProvider(b, { charDelayMs: config.providerCharDelayMs });
+      return {
+        stream(m, s) {
+          calls.streams += 1;
+          return p.stream(m, s);
+        },
+      };
+    };
+    const generator = new TurnGenerator({ billing, turns, hub, providerFor, config });
+    async function run(behavior: ProviderBehavior) {
+      await billing.addCredits('u1', 50, 'charge-1');
+      const r = await billing.debitAndStartTurn({
+        userId: 'u1', conversationId: 'c1', idempotencyKey: 'k1', price: 10, owner: 'g1', leaseMs: config.leaseMs,
+      });
+      if (r.kind !== 'started') throw new Error('expected started');
+      const events: SseEvent[] = [];
+      hub.open(r.turn.id);
+      hub.subscribe(r.turn.id, (e) => events.push(e));
+      generator.start({ turnId: r.turn.id, userId: 'u1', message: 'hi', owner: 'g1', behavior });
+      return { id: r.turn.id, events };
+    }
+    return { hub, calls, generator, billing, run };
+  }
+
+  const deltas = (events: SseEvent[]) => events.filter((e) => e.event === 'delta');
+  const last = (events: SseEvent[]) => events[events.length - 1];
+
+  it('ok: completes with the body and sends every character then done', async () => {
+    const { generator, run } = setup();
+    const { id, events } = await run({ type: 'ok' });
+    await generator.drain();
+    expect(await turns.getTurn(id)).toMatchObject({ status: 'completed', body: FAKE_RESPONSE });
+    expect(deltas(events)).toHaveLength(FAKE_RESPONSE.length);
+    expect(last(events)).toEqual({ event: 'done', data: { turn_id: id, status: 'completed', balance: 40 } });
+  });
+
+  it('first-token failure once: retries on the same turn and completes (D2)', async () => {
+    const { generator, calls, run } = setup();
+    const { id, events } = await run({ type: 'fail-before-first-token', fail_times: 1 });
+    await generator.drain();
+    expect(calls).toEqual({ providers: 1, streams: 2 });
+    expect((await turns.getTurn(id))?.status).toBe('completed');
+    expect(last(events).event).toBe('done');
+    expect(await turns.getBalance('u1')).toBe(40);
+  });
+
+  it('first-token failure every time: retries once, then refunds in full', async () => {
+    const { generator, calls, run } = setup();
+    const { id, events } = await run({ type: 'fail-before-first-token' });
+    await generator.drain();
+    expect(calls.streams).toBe(2);
+    expect(deltas(events)).toHaveLength(0);
+    expect(await turns.getTurn(id)).toMatchObject({ status: 'refunded', failureReason: 'PROVIDER_FAILED' });
+    expect(last(events)).toEqual({
+      event: 'error', data: { turn_id: id, code: 'PROVIDER_FAILED', refunded: true, balance: 50 },
+    });
+  });
+
+  it('disconnect after 5 characters: no retry, full refund (S1, D2)', async () => {
+    const { generator, calls, run } = setup();
+    const { id, events } = await run({ type: 'disconnect-after-n', n: 5 });
+    await generator.drain();
+    expect(calls.streams).toBe(1);
+    expect(deltas(events)).toHaveLength(5);
+    expect(await turns.getTurn(id)).toMatchObject({ status: 'refunded', failureReason: 'PROVIDER_FAILED', body: null });
+    expect(await turns.getBalance('u1')).toBe(50);
+  });
+
+  it('hang: times out and refunds without retrying', async () => {
+    const { generator, calls, run } = setup();
+    const { id } = await run({ type: 'hang' });
+    await generator.drain();
+    expect(calls.streams).toBe(1);
+    expect(await turns.getTurn(id)).toMatchObject({ status: 'refunded', failureReason: 'PROVIDER_TIMEOUT' });
+  });
+
+  it('turn cap: a slow answer keeps the lease alive but is cut at MAX_TURN_MS (D4)', async () => {
+    const { generator, run } = setup({ ...testConfig, maxTurnMs: 250 });
+    const { id, events } = await run({ type: 'slow' });
+    const leaseAt = async () =>
+      (await handle.pool.query(`SELECT lease_expires_at FROM turns WHERE id = $1`, [id])).rows[0].lease_expires_at as Date;
+    const first = await leaseAt();
+    await sleep(160);
+    expect((await leaseAt()).getTime()).toBeGreaterThan(first.getTime());
+    await generator.drain();
+    expect(await turns.getTurn(id)).toMatchObject({ status: 'refunded', failureReason: 'TURN_TIMEOUT' });
+    expect(last(events)).toMatchObject({ event: 'error', data: { code: 'TURN_TIMEOUT', refunded: true, balance: 50 } });
+  });
+
+  it('lease lost: when someone else closed the turn, the generator stops and writes nothing', async () => {
+    const { generator, billing, run } = setup();
+    const { id, events } = await run({ type: 'slow' });
+    await sleep(50);
+    expect((await billing.refundTurn(id, 'LEASE_EXPIRED', { owner: 'g1' })).refunded).toBe(true);
+    await generator.drain();
+    expect(await turns.getTurn(id)).toMatchObject({ status: 'refunded', failureReason: 'LEASE_EXPIRED', body: null });
+    expect(last(events)).toMatchObject({ event: 'error', data: { code: 'LEASE_EXPIRED', refunded: true, balance: 50 } });
+  });
+
+  it('crash before complete: the turn stays generating with no body and leaves the hub', async () => {
+    const { generator, hub, run } = setup();
+    generator.crashNextTurns('before-complete');
+    const { id, events } = await run({ type: 'ok' });
+    await generator.drain();
+    expect(await turns.getTurn(id)).toMatchObject({ status: 'generating', body: null });
+    expect(events.some((e) => e.event === 'done' || e.event === 'error')).toBe(false);
+    expect(hub.subscribe(id, () => {})).toBeNull();
+    // 정리 작업 대신 직접 마무리해서 원장 검사를 통과시킨다
+    await handle.pool.query(`UPDATE turns SET lease_expires_at = now() - interval '1 second' WHERE id = $1`, [id]);
+    expect((await new BillingRepo(handle).refundTurn(id, 'LEASE_EXPIRED', 'sweeper')).refunded).toBe(true);
+  });
+
+  it('crash after complete: the turn is completed but no done event is sent', async () => {
+    const { generator, run } = setup();
+    generator.crashNextTurns('after-complete');
+    const { id, events } = await run({ type: 'ok' });
+    await generator.drain();
+    expect((await turns.getTurn(id))?.status).toBe('completed');
+    expect(events.some((e) => e.event === 'done')).toBe(false);
+  });
+
+  it('crash right after start: nothing is streamed and the turn stays generating', async () => {
+    const { generator, run } = setup();
+    generator.crashNextTurns('after-start');
+    const { id, events } = await run({ type: 'ok' });
+    await generator.drain();
+    expect(events).toEqual([]);
+    expect((await turns.getTurn(id))?.status).toBe('generating');
+    await handle.pool.query(`UPDATE turns SET lease_expires_at = now() - interval '1 second' WHERE id = $1`, [id]);
+    await new BillingRepo(handle).refundTurn(id, 'LEASE_EXPIRED', 'sweeper');
+  });
+
+  it('an unexpected DB error ends the stream with an error event and leaves the turn to the sweeper (C4)', async () => {
+    class BrokenBilling extends BillingRepo {
+      override async completeTurn(): Promise<boolean> {
+        throw new Error('db down');
+      }
+    }
+    const { generator, run } = setup(testConfig, new BrokenBilling(handle));
+    const { id, events } = await run({ type: 'ok' });
+    await generator.drain();
+    expect(last(events)).toMatchObject({ event: 'error', data: { turn_id: id, code: 'INTERNAL_ERROR', refunded: false, balance: 40 } });
+    expect((await turns.getTurn(id))?.status).toBe('generating');
+    await handle.pool.query(`UPDATE turns SET lease_expires_at = now() - interval '1 second' WHERE id = $1`, [id]);
+    await new BillingRepo(handle).refundTurn(id, 'LEASE_EXPIRED', 'sweeper');
+  });
+});

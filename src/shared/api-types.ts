@@ -22,7 +22,8 @@ export interface ErrorEventData {
   turn_id: string | null;
   code: ErrorCode;
   refunded: boolean;
-  balance: number;
+  /** 잔액을 읽지 못한 경우(INTERNAL_ERROR)에만 null */
+  balance: number | null;
 }
 
 export type SseEvent =

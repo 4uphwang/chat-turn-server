@@ -7,6 +7,8 @@ export const ErrorCode = {
   PROVIDER_TIMEOUT: 'PROVIDER_TIMEOUT',
   TURN_TIMEOUT: 'TURN_TIMEOUT',
   LEASE_EXPIRED: 'LEASE_EXPIRED',
+  /** 예상 못 한 서버 오류(DB 끊김 등). 환불 여부를 모르므로 refunded:false, 턴은 정리 작업이 마무리한다 */
+  INTERNAL_ERROR: 'INTERNAL_ERROR',
 } as const;
 
 export type ErrorCode = (typeof ErrorCode)[keyof typeof ErrorCode];
