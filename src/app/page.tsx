@@ -62,13 +62,20 @@ export default function DemoPage() {
   const [activity, setActivity] = useState<ActivityView | null>(null);
   const [logs, setLogs] = useState<StreamLog[]>([]);
   const [notice, setNotice] = useState<string | null>(null);
-  const [lastKey, setLastKey] = useState<string | null>(null);
+  // "같은 키로 다시"가 쓸 요청: 키와 그 키를 보낸 대화를 함께 둔다(다른 대화의 키로 이 대화를 막지 않게)
+  const [lastSent, setLastSent] = useState<{ key: string; conversationId: string } | null>(null);
+  // 'demo' 대화로 지금 받고 있는 요청 수. 화면 로그는 최근 몇 개만 남기므로 로그에서 유추하지 않는다.
+  const [demoInFlight, setDemoInFlight] = useState(0);
   const controllers = useRef(new Set<AbortController>());
   const nextLogId = useRef(1);
 
   const refresh = useCallback(async () => {
-    const res = await fetch(`/api/users/${encodeURIComponent(userId)}/activity`, { cache: 'no-store' });
-    if (res.ok) setActivity(await res.json());
+    try {
+      const res = await fetch(`/api/users/${encodeURIComponent(userId)}/activity`, { cache: 'no-store' });
+      if (res.ok) setActivity(await res.json());
+    } catch {
+      // 서버가 잠시 내려가 있으면 다음 주기에 다시 읽는다
+    }
   }, [userId]);
 
   useEffect(() => {
@@ -121,6 +128,9 @@ export default function DemoPage() {
     setNotice(null);
     const controller = new AbortController();
     controllers.current.add(controller);
+    const demo = out.conversationId === 'demo';
+    if (demo) setDemoInFlight((n) => n + 1);
+    let started = false;
     try {
       const res = await fetch('/api/turns', {
         method: 'POST',
@@ -135,7 +145,7 @@ export default function DemoPage() {
         signal: controller.signal,
       });
       if (!res.ok || !res.body) {
-        const body = await res.json();
+        const body = await res.json().catch(() => ({ code: 'INTERNAL_ERROR' }));
         if (body.code === 'TURN_IN_PROGRESS' && onBusy) {
           update(id, (l) => ({ ...l, outcome: { kind: 'queued', waitingOnServer: true } }));
           onBusy();
@@ -154,8 +164,9 @@ export default function DemoPage() {
         buffer = parsed.rest;
         for (const e of parsed.events) {
           if (e.event === 'turn') {
+            started = true;
             update(id, (l) => ({ ...l, turnId: e.data.turn_id }));
-            setLastKey(out.key); // "같은 키로 다시"는 턴이 실제로 시작된 요청의 키를 쓴다
+            setLastSent({ key: out.key, conversationId: out.conversationId });
           }
           if (e.event === 'delta') update(id, (l) => ({ ...l, text: l.text + e.data.text }));
           if (e.event === 'done') update(id, (l) => ({ ...l, outcome: { kind: 'done', balance: e.data.balance } }));
@@ -170,14 +181,17 @@ export default function DemoPage() {
       update(id, (l) => (l.outcome.kind === 'pending' ? { ...l, outcome: { kind: 'cut' } } : l));
     } catch {
       update(id, (l) => ({ ...l, outcome: { kind: 'cut' } }));
+      // turn 이벤트 전에 끊기면 턴이 시작됐는지 모른다. 같은 키로 다시 보내면 확인된다(차감은 최대 한 번).
+      if (!started) setLastSent({ key: out.key, conversationId: out.conversationId });
     } finally {
       controllers.current.delete(controller);
+      if (demo) setDemoInFlight((n) => n - 1);
       void refresh();
     }
   }
 
   // 이 화면이 'demo' 대화의 답을 받는 중인가
-  const receiving = logs.some((l) => l.conversationId === 'demo' && l.outcome.kind === 'pending');
+  const receiving = demoInFlight > 0;
 
   useEffect(() => {
     if (receiving || paused || queue.length === 0) return;
@@ -213,19 +227,28 @@ export default function DemoPage() {
   }
 
   async function charge() {
-    const res = await fetch(`/api/users/${encodeURIComponent(userId)}/credits`, {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ amount: 50, idempotency_key: newKey() }),
-    });
-    setNotice(res.ok ? '50코인을 충전했어요.' : '충전하지 못했어요. 사용자 ID를 확인하세요.');
+    try {
+      const res = await fetch(`/api/users/${encodeURIComponent(userId)}/credits`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ amount: 50, idempotency_key: newKey() }),
+      });
+      setNotice(res.ok ? '50코인을 충전했어요.' : '충전하지 못했어요. 사용자 ID를 확인하세요.');
+    } catch {
+      setNotice('서버에 닿지 못했어요. 서버가 켜져 있는지 확인하세요.');
+    }
     void refresh();
   }
 
   async function sweep() {
-    const res = await fetch('/api/maintenance/sweep', { method: 'POST' });
-    const { swept } = await res.json();
-    setNotice(swept > 0 ? `멈춘 턴 ${swept}개를 환불로 닫았어요.` : '임대가 끝난 진행 중 턴이 없어요.');
+    try {
+      const res = await fetch('/api/maintenance/sweep', { method: 'POST' });
+      const body = await res.json();
+      if (!res.ok) throw new Error(body.code);
+      setNotice(body.swept > 0 ? `멈춘 턴 ${body.swept}개를 환불로 닫았어요.` : '임대가 끝난 진행 중 턴이 없어요.');
+    } catch {
+      setNotice('정리 작업을 실행하지 못했어요. 서버가 켜져 있는지 확인하세요.');
+    }
     void refresh();
   }
 
@@ -281,7 +304,8 @@ export default function DemoPage() {
             <button type="button" className={styles.primary} onClick={sendNew}>
               {queue.length > 0 ? `보내기 (대기 ${queue.length})` : '보내기'}
             </button>
-            <button type="button" onClick={() => lastKey && void send(outgoing(lastKey, '같은 키로 다시'))} disabled={!lastKey}>
+            <button type="button" onClick={() => lastSent && void send(outgoing(lastSent.key, '같은 키로 다시', lastSent.conversationId))}
+              disabled={!lastSent}>
               같은 키로 다시 보내기
             </button>
             <button type="button" onClick={sendTwo}>동시에 2건 보내기</button>
@@ -372,7 +396,7 @@ function describe(outcome: StreamLog['outcome']): string {
     case 'done':
       return outcome.balance === null ? '완료' : `완료, 잔액 ${won(outcome.balance)}`;
     case 'cut':
-      return '연결 끊김 (서버에서는 계속 생성)';
+      return '연결 끊김 (턴이 시작됐다면 서버는 계속 만들어요. 같은 키로 다시 보내면 이어 받아요)';
     case 'error': {
       const what = ERROR_TEXT[outcome.code] ?? outcome.code;
       const money = outcome.refunded ? '10코인 환불' : '차감 없음';
