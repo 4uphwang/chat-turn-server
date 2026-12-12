@@ -16,5 +16,11 @@ export async function POST(request: Request): Promise<Response> {
       balance: result.balance,
     });
   }
+  if (result.kind === 'in_progress') {
+    return jsonError(409, ErrorCode.TURN_IN_PROGRESS, 'an answer is still being generated in this conversation', {
+      turn_id: result.turnId,
+      balance: result.balance,
+    });
+  }
   return toSseResponse(result.events, request.signal);
 }

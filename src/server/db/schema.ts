@@ -52,6 +52,11 @@ export const turns = pgTable(
       'turns_generating_has_lease',
       sql`${t.status} <> 'generating' OR ${t.leaseExpiresAt} IS NOT NULL`,
     ),
+    // 한 대화에 진행 중인 턴은 하나. 동시에 둘이 같은 기록을 보고 답하면 대화가 갈라진다.
+    // 차감 함수가 지갑 잠금 안에서 먼저 확인하고, 이 인덱스는 최종 방어다.
+    uniqueIndex('turns_one_generating_per_conversation_uq')
+      .on(t.userId, t.conversationId)
+      .where(sql`${t.status} = 'generating'`),
     // 정리 작업이 임대 끝난 턴을 고를 때 쓴다.
     index('turns_stale_idx').on(t.leaseExpiresAt).where(sql`${t.status} = 'generating'`),
   ],

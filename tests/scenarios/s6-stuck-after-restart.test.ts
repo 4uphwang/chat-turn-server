@@ -13,7 +13,7 @@ describe('S6 stuck turns after a restart', () => {
   it('three turns left generating by a dead server are refunded by the CLI sweeper', async () => {
     await app.postCredits('u1', { amount: 50, idempotency_key: 'c1' });
     app.container().generator.crashNextTurns('after-start', 3);
-    for (const key of ['k1', 'k2', 'k3']) await readSse(await app.postTurn(turnBody(key, { type: 'slow' })));
+    for (const key of ['k1', 'k2', 'k3']) await readSse(await app.postTurn(turnBody(key, { type: 'slow' }, 'u1', key)));
     expect(Number((await app.pool.query(`SELECT count(*) n FROM turns WHERE status = 'generating'`)).rows[0].n)).toBe(3);
 
     await app.restart();

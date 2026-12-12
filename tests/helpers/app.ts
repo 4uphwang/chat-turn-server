@@ -94,9 +94,14 @@ export function useTestApp(
   };
 }
 
-export const turnBody = (key: string, behavior: ProviderBehavior = { type: 'ok' }, userId = 'u1') => ({
+export const turnBody = (
+  key: string,
+  behavior: ProviderBehavior = { type: 'ok' },
+  userId = 'u1',
+  conversationId = 'c1',
+) => ({
   user_id: userId,
-  conversation_id: 'c1',
+  conversation_id: conversationId,
   message: '안녕?',
   idempotency_key: key,
   provider_behavior: behavior,

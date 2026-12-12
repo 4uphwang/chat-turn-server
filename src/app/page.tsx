@@ -22,6 +22,7 @@ const ERROR_TEXT: Record<string, string> = {
   LEASE_EXPIRED: '정리 작업이 닫음',
   INTERNAL_ERROR: '서버 오류',
   INSUFFICIENT_BALANCE: '잔액 부족',
+  TURN_IN_PROGRESS: '이 대화에서 앞 답을 만드는 중',
   VALIDATION_FAILED: '입력 오류',
 };
 
@@ -83,7 +84,7 @@ export default function DemoPage() {
     return { type: behavior };
   };
 
-  async function send(key: string, label: string) {
+  async function send(key: string, label: string, conversationId = 'demo') {
     const id = nextLogId.current++;
     setNotice(null);
     const fresh: StreamLog = { id, key, label, turnId: null, text: '', outcome: { kind: 'pending' } };
@@ -96,7 +97,7 @@ export default function DemoPage() {
         headers: { 'content-type': 'application/json' },
         body: JSON.stringify({
           user_id: userId,
-          conversation_id: 'demo',
+          conversation_id: conversationId,
           message,
           idempotency_key: key,
           provider_behavior: providerBehavior(),
@@ -146,9 +147,10 @@ export default function DemoPage() {
     void send(newKey(), '새로 보내기');
   }
 
+  // 두 기기가 각자 다른 대화에서 동시에 보낸다(상황 4). 같은 대화였다면 진행 중 턴 규칙이 먼저 막는다.
   function sendTwo() {
-    void send(newKey(), '동시 전송 A');
-    void send(newKey(), '동시 전송 B');
+    void send(newKey(), '기기 A', 'demo-device-a');
+    void send(newKey(), '기기 B', 'demo-device-b');
   }
 
   function disconnect() {

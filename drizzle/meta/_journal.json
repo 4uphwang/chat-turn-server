@@ -8,6 +8,13 @@
       "when": 1797061890133,
       "tag": "0000_init",
       "breakpoints": true
+    },
+    {
+      "idx": 1,
+      "version": "7",
+      "when": 1797066721583,
+      "tag": "0001_one_generating_per_conversation",
+      "breakpoints": true
     }
   ]
 }

@@ -15,7 +15,8 @@ describe('billing-repo: lease, complete, refund', () => {
     const userId = opts.userId ?? 'u1';
     if (opts.credit !== 0) await billing.addCredits(userId, opts.credit ?? 50, `charge-${userId}`);
     const r = await billing.debitAndStartTurn({
-      userId, conversationId: 'c1', idempotencyKey: opts.key ?? 'k1', price: 10, owner: 'g1', leaseMs: opts.leaseMs ?? 60_000,
+      // 턴마다 대화를 따로 둔다(한 대화에 진행 중 턴은 하나)
+      userId, conversationId: `conv-${opts.key ?? 'k1'}`, idempotencyKey: opts.key ?? 'k1', price: 10, owner: 'g1', leaseMs: opts.leaseMs ?? 60_000,
     });
     if (r.kind !== 'started') throw new Error(`expected started, got ${r.kind}`);
     return r.turn.id;
@@ -95,7 +96,7 @@ describe('billing-repo: lease, complete, refund', () => {
     const errors: unknown[] = [];
     await Promise.all(
       old.flatMap(({ id, user }, i) => [
-        billing.debitAndStartTurn({ userId: user, conversationId: 'c1', idempotencyKey: `new-${i}`, price: 10, owner: 'g1', leaseMs: 60_000 }).catch((e) => errors.push(e)),
+        billing.debitAndStartTurn({ userId: user, conversationId: `new-${i}`, idempotencyKey: `new-${i}`, price: 10, owner: 'g1', leaseMs: 60_000 }).catch((e) => errors.push(e)),
         billing.refundTurn(id, 'PROVIDER_FAILED', { owner: 'g1' }).catch((e) => errors.push(e)),
       ]),
     );

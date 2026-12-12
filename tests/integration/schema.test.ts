@@ -39,4 +39,19 @@ describe('schema constraints', () => {
       ),
     ).rejects.toThrow(/ledger_refund_turn_uq/);
   });
+
+  it('allows only one generating turn per conversation (대화 기록 분기 최종 방어)', async () => {
+    await pool.query(`INSERT INTO wallets (user_id, balance) VALUES ('u1', 0)`);
+    await pool.query(
+      `INSERT INTO turns (user_id, conversation_id, idempotency_key, status, cost, lease_expires_at)
+       VALUES ('u1', 'c1', 'k1', 'generating', 10, now())`,
+    );
+    await expect(
+      pool.query(
+        `INSERT INTO turns (user_id, conversation_id, idempotency_key, status, cost, lease_expires_at)
+         VALUES ('u1', 'c1', 'k2', 'generating', 10, now())`,
+      ),
+    ).rejects.toThrow(/turns_one_generating_per_conversation_uq/);
+    await pool.query(`DELETE FROM turns`);
+  });
 });

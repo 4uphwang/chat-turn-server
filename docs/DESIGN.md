@@ -39,7 +39,9 @@ stateDiagram-v2
 |---|---|---|
 | 지갑 `SELECT … FOR UPDATE` | 동시 차감(S4) | 두 번째 트랜잭션은 첫 번째가 커밋할 때까지 기다렸다가 커밋된 최신 잔액을 다시 읽어요 |
 | 조건부 UPDATE `WHERE status = 'generating'` | 이중 종료, 완료·환불 경합(S5) | UPDATE는 행을 잠그고, 기다린 뒤 조건을 최신 행으로 다시 평가해요. 이미 바뀌었으면 0행 |
-| 유니크·부분 유니크 인덱스 | 중복 턴(같은 키), 이중 환불, 중복 충전 | 격리 수준과 상관없이 동시 INSERT 중 하나를 막아요. 조건부 UPDATE 뒤의 최종 방어예요 |
+| 유니크·부분 유니크 인덱스 | 중복 턴(같은 키), 이중 환불, 중복 충전, 한 대화에 진행 중 턴 둘 | 격리 수준과 상관없이 동시 INSERT 중 하나를 막아요. 조건부 UPDATE와 지갑 잠금 안의 확인 뒤에 있는 최종 방어예요 |
+
+**한 대화에 진행 중인 턴은 하나**: 같은 대화의 두 턴이 동시에 생성되면 둘 다 같은 기록을 보고 답해 대화가 갈라지는데, DB에는 한 줄로 쌓여 다음 턴의 AI가 기록을 잘못 읽어요. 그래서 ①에서 같은 키 확인 다음, 잔액 확인 전에 같은 대화의 `generating` 턴을 찾아 있으면 409로 롤백해요(차감 없음). 지갑 잠금 안이라 확인과 INSERT 사이에 끼어들 틈이 없어요.
 
 **고르지 않은 것**: SERIALIZABLE은 충돌 시 직렬화 실패가 나서 모든 트랜잭션에 재시도 루프가 필요해요. Redis 락은 돈과 다른 저장소라 한 트랜잭션으로 묶이지 않아 락 만료와 커밋 사이에 틈이 생겨요. 낙관적 잠금은 잔액처럼 경합이 잦은 행에서 재시도가 많아요.
 
@@ -60,12 +62,14 @@ stateDiagram-v2
 
 ## 5. 실제 SQL
 
-**① 시작** — 순서가 중요해요: 잠금 → 같은 키 → 잔액. 같은 키를 먼저 봐서, 마지막 코인으로 시작한 턴을 다시 보내도 402가 아니라 기존 턴을 받아요.
+**① 시작** — 순서가 중요해요: 잠금 → 같은 키 → 같은 대화의 진행 중 턴 → 잔액. 같은 키를 먼저 봐서, 마지막 코인으로 시작한 턴을 다시 보내도 402가 아니라 기존 턴을 받아요.
 
 ```sql
 BEGIN;
 SELECT balance FROM wallets WHERE user_id = $user FOR UPDATE;      -- 없으면 402
 SELECT … FROM turns WHERE user_id = $user AND idempotency_key = $key; -- 있으면 그 턴 반환, 차감 없음
+SELECT id FROM turns WHERE user_id = $user AND conversation_id = $conv
+  AND status = 'generating';                                          -- 있으면 ROLLBACK → 409
 -- balance < price 이면 ROLLBACK → 402
 UPDATE wallets SET balance = balance - $price, updated_at = now() WHERE user_id = $user;
 INSERT INTO turns (user_id, conversation_id, idempotency_key, status, cost, lease_owner, lease_expires_at)

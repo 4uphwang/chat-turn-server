@@ -114,10 +114,42 @@ describe('billing-repo: credits and turn start', () => {
     await billing.addCredits('u1', 50, 'charge-1');
     const live = await start('u1', 'k-live');
     const stale = await billing.debitAndStartTurn({
-      userId: 'u1', conversationId: 'c1', idempotencyKey: 'k-stale', price: PRICE, owner: 'g1', leaseMs: 1,
+      userId: 'u1', conversationId: 'c2', idempotencyKey: 'k-stale', price: PRICE, owner: 'g1', leaseMs: 1,
     });
     if (live.kind !== 'started' || stale.kind !== 'started') throw new Error('expected started');
     await new Promise((r) => setTimeout(r, 10));
     expect(await turns.findStaleTurnIds()).toEqual([stale.turn.id]);
+  });
+
+  it('a second turn in the same conversation is refused while the first is generating, without a debit', async () => {
+    await billing.addCredits('u1', 50, 'charge-1');
+    const first = await start('u1', 'k1');
+    if (first.kind !== 'started') throw new Error('expected started');
+    const second = await start('u1', 'k2');
+    expect(second).toEqual({ kind: 'in_progress', turnId: first.turn.id, balance: 40 });
+    expect(await turns.getBalance('u1')).toBe(40);
+    expect(await count(`SELECT count(*) n FROM turns`)).toBe(1);
+    // 같은 키 재요청은 여전히 기존 턴을 받는다 (C1이 먼저)
+    expect((await start('u1', 'k1')).kind).toBe('existing');
+    // 다른 대화는 막지 않는다
+    expect((await start('u1', 'k3', { conversationId: 'c2' })).kind).toBe('started');
+    await billing.refundTurn(first.turn.id, 'PROVIDER_FAILED', { owner: 'g1' });
+    const after = await start('u1', 'k4');
+    expect(after.kind).toBe('started');
+    const open = await handle.pool.query(`SELECT id FROM turns WHERE status = 'generating'`);
+    for (const { id } of open.rows) await billing.refundTurn(id, 'PROVIDER_FAILED', { owner: 'g1' });
+  });
+
+  it('two concurrent sends to one conversation: one starts, the other is refused, one debit', async () => {
+    await billing.addCredits('u1', 50, 'charge-1');
+    const go = barrier(2);
+    const results = await Promise.all(['a', 'b'].map(async (key) => {
+      await go();
+      return start('u1', key);
+    }));
+    expect(results.map((r) => r.kind).sort()).toEqual(['in_progress', 'started']);
+    expect(await count(`SELECT count(*) n FROM ledger_entries WHERE entry_type = 'debit'`)).toBe(1);
+    const started = results.find((r) => r.kind === 'started');
+    if (started?.kind === 'started') await billing.refundTurn(started.turn.id, 'PROVIDER_FAILED', { owner: 'g1' });
   });
 });

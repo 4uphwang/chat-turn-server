@@ -1,0 +1,1 @@
+CREATE UNIQUE INDEX "turns_one_generating_per_conversation_uq" ON "turns" USING btree ("user_id","conversation_id") WHERE "turns"."status" = 'generating';

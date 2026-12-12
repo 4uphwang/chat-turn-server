@@ -22,7 +22,8 @@ describe('S4 concurrent sends with balance for one', () => {
     const send = async (key: string) => {
       await go();
       const startedAt = Date.now();
-      const res = await app.postTurn(turnBody(key, { type: 'slow' }));
+      // 두 기기가 각자 다른 대화에서 보낸다. 같은 대화였다면 진행 중 턴 규칙(409)이 먼저 막아 잔액 경합이 드러나지 않는다.
+      const res = await app.postTurn(turnBody(key, { type: 'slow' }, 'u1', `conversation-${key}`));
       return { res, startedAt, endedAt: Date.now() };
     };
     const [a, b] = await Promise.all([send('device-a'), send('device-b')]);

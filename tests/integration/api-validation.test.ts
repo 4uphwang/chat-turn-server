@@ -89,4 +89,16 @@ describe('API validation and edges', () => {
     expect(res.headers.get('x-accel-buffering')).toBe('no');
     await readSse(res);
   });
+
+  it('a second send to a conversation with an answer still generating gets 409 with that turn id', async () => {
+    await app.postCredits('u1', { amount: 50, idempotency_key: 'c1' });
+    const first = await app.postTurn(turnBody('k1', { type: 'slow' }));
+    const second = await app.postTurn(turnBody('k2'));
+    expect(second.status).toBe(409);
+    const firstEvents = await readSse(first);
+    const turnId = firstEvents[0].event === 'turn' ? firstEvents[0].data.turn_id : '';
+    expect(await second.json()).toMatchObject({ code: 'TURN_IN_PROGRESS', turn_id: turnId, balance: 40 });
+    // 앞 턴이 끝나면 다음 턴을 보낼 수 있다
+    expect((await app.postTurn(turnBody('k3'))).status).toBe(200);
+  });
 });

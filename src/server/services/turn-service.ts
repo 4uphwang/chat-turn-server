@@ -18,6 +18,7 @@ export interface StartTurnInput {
 
 export type StartTurnOutcome =
   | { kind: 'insufficient'; balance: number }
+  | { kind: 'in_progress'; turnId: string; balance: number }
   | { kind: 'stream'; events: AsyncIterable<SseEvent> };
 
 const POLL_MS = 50;
@@ -48,7 +49,7 @@ export class TurnService {
       owner,
       leaseMs: config.leaseMs,
     });
-    if (result.kind === 'insufficient') return { kind: 'insufficient', balance: result.balance };
+    if (result.kind === 'insufficient' || result.kind === 'in_progress') return result;
     if (result.kind === 'existing') return { kind: 'stream', events: this.resume(result.turn) };
 
     // 새 턴: 생성기를 시작하기 전에 구독해야 첫 글자를 놓치지 않는다.

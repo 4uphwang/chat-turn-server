@@ -23,6 +23,8 @@ export interface StartTurnInput {
 export type StartResult =
   | { kind: 'started'; turn: TurnRecord; balance: number }
   | { kind: 'existing'; turn: TurnRecord }
+  /** 같은 대화에 아직 생성 중인 턴이 있음. 차감하지 않는다. */
+  | { kind: 'in_progress'; turnId: string; balance: number }
   | { kind: 'insufficient'; balance: number };
 
 /** 트랜잭션 안에서 롤백하고 결과를 밖으로 들고 나오기 위한 표시 */
@@ -61,8 +63,10 @@ export class BillingRepo {
   }
 
   /**
-   * C1·C2: 지갑 행을 잠가 같은 사용자의 시작을 한 줄로 세운 뒤, 같은 키 → 잔액 순으로 확인한다.
+   * C1·C2: 지갑 행을 잠가 같은 사용자의 시작을 한 줄로 세운 뒤, 같은 키 → 진행 중 턴 → 잔액 순으로 확인한다.
    * 같은 키 확인이 잔액보다 먼저라서, 마지막 코인으로 시작한 턴의 재요청은 402가 아니라 기존 턴을 받는다.
+   * 같은 대화에 생성 중인 턴이 있으면 막는다. 둘이 같은 기록을 보고 답하면 대화 기록이 갈라지기 때문이다.
+   * 지갑 잠금이 같은 사용자의 시작을 한 줄로 세우므로 이 확인과 INSERT 사이에 끼어들 틈이 없다.
    */
   async debitAndStartTurn(input: StartTurnInput): Promise<StartResult> {
     const { userId, conversationId, idempotencyKey, price, owner, leaseMs } = input;
@@ -80,6 +84,11 @@ export class BillingRepo {
         if (existing.rows[0]) return { kind: 'existing', turn: toTurnRecord(existing.rows[0]) } as const;
 
         const balance = wallet.rows[0].balance;
+        const running = await tx.execute<{ id: string }>(sql`
+          SELECT id FROM turns
+          WHERE user_id = ${userId} AND conversation_id = ${conversationId} AND status = 'generating'`);
+        if (running.rows[0]) throw new Rollback<StartResult>({ kind: 'in_progress', turnId: running.rows[0].id, balance });
+
         if (balance < price) throw new Rollback<StartResult>({ kind: 'insufficient', balance });
 
         await tx.execute(sql`
