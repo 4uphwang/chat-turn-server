@@ -1,6 +1,7 @@
 // 돈은 이 파일에서만 움직인다. 지갑 변경과 원장 INSERT는 항상 같은 트랜잭션이다 (C5).
 // 격리 수준은 Postgres 기본값 READ COMMITTED. 지키는 장치는 행 잠금, 유니크, 조건부 UPDATE 세 가지다 (D5).
 import { sql } from 'drizzle-orm';
+import type { ErrorCode } from '@/shared/error-codes';
 import type { DbHandle } from '../db/client';
 import { TURN_COLUMNS, toTurnRecord, type TurnRecord, type TurnRow } from './turn-repo';
 
@@ -97,5 +98,57 @@ export class BillingRepo {
       if (error instanceof Rollback) return error.result as StartResult;
       throw error;
     }
+  }
+
+  /** D4: 생성 중이고 내가 주인일 때만 임대를 늘린다. false면 이미 정리된 턴이라 생성기가 멈춘다. */
+  async extendLease(turnId: string, owner: string, leaseMs: number): Promise<boolean> {
+    const { rowCount } = await this.handle.db.execute(sql`
+      UPDATE turns SET lease_expires_at = now() + make_interval(secs => ${leaseMs}::float8 / 1000), updated_at = now()
+      WHERE id = ${turnId} AND status = 'generating' AND lease_owner = ${owner}`);
+    return rowCount === 1;
+  }
+
+  /** S3: 본문과 완료를 한 문장에. false면 이미 환불된 턴이라 저장하지 않는다. */
+  async completeTurn(turnId: string, owner: string, body: string): Promise<boolean> {
+    const { rowCount } = await this.handle.db.execute(sql`
+      UPDATE turns SET status = 'completed', body = ${body}, lease_owner = NULL, lease_expires_at = NULL, updated_at = now()
+      WHERE id = ${turnId} AND status = 'generating' AND lease_owner = ${owner}
+      RETURNING id`);
+    return rowCount === 1;
+  }
+
+  /**
+   * C3·S5: 끝 상태로 가는 조건부 UPDATE. 생성 쪽과 정리 작업이 동시에 와도 한쪽만 1행이 된다.
+   * 정리 작업은 lease_owner 대신 만료를 UPDATE 순간에 다시 확인해서, 고른 뒤 연장된 턴은 건드리지 않는다 (D4).
+   * 그래도 둘 다 통과하면 ledger_refund_turn_uq가 두 번째 환불 줄을 막는다.
+   */
+  async refundTurn(
+    turnId: string,
+    reason: ErrorCode,
+    by: { owner: string } | 'sweeper',
+  ): Promise<{ refunded: boolean; balance: number }> {
+    return this.handle.db.transaction(async (tx) => {
+      const guard =
+        by === 'sweeper' ? sql`AND lease_expires_at < now()` : sql`AND lease_owner = ${by.owner}`;
+      const updated = await tx.execute<{ user_id: string; cost: number }>(sql`
+        UPDATE turns SET status = 'refunded', failure_reason = ${reason},
+               lease_owner = NULL, lease_expires_at = NULL, updated_at = now()
+        WHERE id = ${turnId} AND status = 'generating' ${guard}
+        RETURNING user_id, cost`);
+      await this.hooks.afterTurnLocked?.(turnId, by === 'sweeper' ? 'sweeper' : 'owner');
+      const row = updated.rows[0];
+      if (!row) {
+        const current = await tx.execute<{ balance: number }>(sql`
+          SELECT w.balance FROM turns t JOIN wallets w ON w.user_id = t.user_id WHERE t.id = ${turnId}`);
+        return { refunded: false, balance: current.rows[0]?.balance ?? 0 };
+      }
+      const wallet = await tx.execute<{ balance: number }>(sql`
+        UPDATE wallets SET balance = balance + ${row.cost}, updated_at = now()
+        WHERE user_id = ${row.user_id} RETURNING balance`);
+      await tx.execute(sql`
+        INSERT INTO ledger_entries (user_id, amount, entry_type, turn_id)
+        VALUES (${row.user_id}, ${row.cost}, 'refund', ${turnId})`);
+      return { refunded: true, balance: wallet.rows[0].balance };
+    });
   }
 }
