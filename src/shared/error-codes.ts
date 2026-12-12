@@ -7,7 +7,7 @@ export const ErrorCode = {
   PROVIDER_TIMEOUT: 'PROVIDER_TIMEOUT',
   TURN_TIMEOUT: 'TURN_TIMEOUT',
   LEASE_EXPIRED: 'LEASE_EXPIRED',
-  /** 예상 못 한 서버 오류(DB 끊김 등). 환불 여부를 모르므로 refunded:false, 턴은 정리 작업이 마무리한다 */
+  /** 턴을 끝내기 전에 예상 못 한 서버 오류(DB 끊김 등). 환불은 아직 안 됨(refunded:false), 진행 중인 턴은 임대가 끝나면 정리 작업이 환불한다 */
   INTERNAL_ERROR: 'INTERNAL_ERROR',
 } as const;
 

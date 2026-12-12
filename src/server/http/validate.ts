@@ -4,7 +4,7 @@ import type { StartTurnInput } from '../services/turn-service';
 
 export const MAX_ID_LENGTH = 200;
 export const MAX_MESSAGE_LENGTH = 4000;
-/** 잔액이 integer라 큰 충전을 여러 번 넣으면 넘친다. 500 대신 400으로 막는다. */
+/** 한 번에 넣는 충전의 상한(테스트용 API). 잔액 컬럼이 integer라 터무니없는 값은 500 대신 400으로 막는다. 누적 상한은 두지 않았다. */
 export const MAX_CREDIT_AMOUNT = 1_000_000;
 
 export type Parsed<T> = { ok: true; value: T } | { ok: false; error: string };

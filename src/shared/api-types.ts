@@ -15,7 +15,8 @@ export interface DeltaEventData {
 export interface DoneEventData {
   turn_id: string;
   status: 'completed';
-  balance: number;
+  /** 완료 뒤 잔액을 읽지 못한 경우에만 null */
+  balance: number | null;
 }
 
 export interface ErrorEventData {

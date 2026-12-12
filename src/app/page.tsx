@@ -31,7 +31,7 @@ interface StreamLog {
   label: string;
   turnId: string | null;
   text: string;
-  outcome: { kind: 'pending' } | { kind: 'done'; balance: number } | { kind: 'error'; code: string; refunded: boolean; balance: number | null } | { kind: 'cut' };
+  outcome: { kind: 'pending' } | { kind: 'done'; balance: number | null } | { kind: 'error'; code: string; refunded: boolean; balance: number | null } | { kind: 'cut' };
 }
 
 const shortId = (id: string | null) => (id ? id.slice(0, 8) : '…');
@@ -306,7 +306,7 @@ function describe(outcome: StreamLog['outcome']): string {
     case 'pending':
       return '받는 중';
     case 'done':
-      return `완료, 잔액 ${won(outcome.balance)}`;
+      return outcome.balance === null ? '완료' : `완료, 잔액 ${won(outcome.balance)}`;
     case 'cut':
       return '연결 끊김 (서버에서는 계속 생성)';
     case 'error': {

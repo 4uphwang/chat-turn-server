@@ -23,7 +23,7 @@ DATABASE_URL=postgres://chat:chat@localhost:54329/chat npm run dev
 npm test                           # 기본 DATABASE_URL = …/chat_test
 ```
 
-포트를 바꾸려면 `DB_PORT`, `APP_PORT` 환경 변수를 쓰세요. 정리 작업을 손으로 한 번 돌리려면 `npm run sweep`이에요.
+포트를 바꾸려면 `DB_PORT`, `APP_PORT` 환경 변수를 쓰세요. 정리 작업을 손으로 한 번 돌리려면 `DATABASE_URL=postgres://chat:chat@localhost:54329/chat npm run sweep`(compose로 띄웠다면 `docker compose exec app npm run sweep`)이에요.
 
 ### 데모 화면 (`http://localhost:3000`)
 
@@ -65,7 +65,7 @@ curl -N -X POST localhost:3000/api/turns -H 'content-type: application/json' \
 | `PROVIDER_TIMEOUT` | 다음 글자가 10초 안에 안 옴 | SSE `error`, 전액 환불 |
 | `TURN_TIMEOUT` | 턴 전체가 120초를 넘음 | SSE `error`, 전액 환불 |
 | `LEASE_EXPIRED` | 정리 작업이 멈춘 턴을 닫음 | SSE `error`, 전액 환불 |
-| `INTERNAL_ERROR` | 예상 못 한 서버 오류(DB 끊김 등) | SSE `error`, `refunded:false`. 턴은 임대가 끝나면 정리 작업이 환불 |
+| `INTERNAL_ERROR` | 턴을 끝내기 전에 예상 못 한 서버 오류(DB 끊김 등) | SSE `error`, `refunded:false`. 아직 진행 중인 턴이라 임대가 끝나면 정리 작업이 환불하고, 결과는 `GET /api/turns/{id}`로 확인. 완료를 저장한 뒤의 오류는 `done`(잔액을 못 읽으면 `balance:null`)으로 끝나요 |
 
 ## 2. 구조
 
@@ -176,12 +176,12 @@ flowchart TB
 
 - **서버리스 환경은 대상이 아니에요.** 생성이 요청 연결과 분리돼 응답이 끝난 뒤에도 돌아야 해서, 오래 사는 Node 프로세스(`next start`)를 전제로 해요.
 - **테스트 DB를 분리했어요.** `docker/initdb`가 `chat_test`를 따로 만들고, 테스트는 매번 표를 비우고 시작해요. 앱 DB(`chat`)는 건드리지 않아요.
-- 정리 작업은 세 군데서 돌 수 있어요: 서버 안 주기 실행(`instrumentation.ts`, 5초), API(`POST /api/maintenance/sweep`), CLI(`npm run sweep`). 여러 개가 겹쳐도 환불은 조건부 UPDATE라 한 번만 일어나요.
+- 정리 작업은 세 군데서 돌 수 있어요: 서버 안 주기 실행(`instrumentation.ts`, 5초), API(`POST /api/maintenance/sweep`), CLI(`npm run sweep`, `DATABASE_URL` 필요). 여러 개가 겹쳐도 환불은 조건부 UPDATE라 한 번만 일어나요.
 
 ## 7. 테스트와 커버리지
 
-- 테스트 파일 19개, 테스트 101개. 단위(설정·가짜 공급사·허브·큐) / 통합(실제 Postgres로 `billing-repo`, 생성기, 정리 작업, API 검증) / 시나리오(S1~S6, D4 상한).
-- 모든 테스트가 끝날 때 **원장 합계 = 잔액**, **상태별 불변식**(완료면 본문 있음, 진행 중이면 임대 있음 등)을 검사해요.
+- 테스트 파일 19개, 테스트 102개. 단위(설정·가짜 공급사·허브·큐) / 통합(실제 Postgres로 `billing-repo`, 생성기, 정리 작업, API 검증) / 시나리오(S1~S6, D4 상한).
+- 모든 테스트가 끝날 때 **원장 합계 = 잔액**과 **턴과 원장의 짝**(모든 턴에 차감 줄이 있고, 환불 상태 ⇔ 환불 줄)을 검사해요. "완료면 본문 있음", "진행 중이면 임대 있음"은 DB CHECK 제약이 지켜요.
 - 커버리지 관문: `src/server/**` 줄·분기·함수·문장 **100%**(표 선언뿐인 `schema.ts`만 제외). `v8 ignore` 주석은 **0개**예요. 관문을 못 넘으면 `docker compose run --rm test`가 실패해요.
 - 동시성 확인: 시작·환불 100쌍 동시 실행과 정리 작업 2개 동시 실행에서 데드락 0건.
 

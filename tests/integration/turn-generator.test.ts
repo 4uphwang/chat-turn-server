@@ -222,4 +222,17 @@ describe('TurnGenerator', () => {
     await handle.pool.query(`UPDATE turns SET lease_expires_at = now() - interval '1 second' WHERE id = $1`, [id]);
     await new BillingRepo(handle).refundTurn(id, 'LEASE_EXPIRED', 'sweeper');
   });
+
+  it('a DB error after the turn was completed still ends with done, not a refund promise', async () => {
+    class BalanceDown extends TurnRepo {
+      override async getBalance(): Promise<number> {
+        throw new Error('db down');
+      }
+    }
+    const { generator, run } = setup(testConfig, new BillingRepo(handle), new BalanceDown(handle));
+    const { id, events } = await run({ type: 'ok' });
+    await generator.drain();
+    expect((await turns.getTurn(id))?.status).toBe('completed');
+    expect(last(events)).toEqual({ event: 'done', data: { turn_id: id, status: 'completed', balance: null } });
+  });
 });

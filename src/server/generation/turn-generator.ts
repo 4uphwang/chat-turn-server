@@ -95,7 +95,8 @@ export class TurnGenerator {
         if (crashAt === 'before-complete') return crash();
         const completed = await billing.completeTurn(turnId, owner, outcome.body);
         if (crashAt === 'after-complete') return crash();
-        const balance = await turns.getBalance(userId);
+        // 여기부터는 턴의 끝이 이미 DB에 정해졌다. 잔액을 못 읽어도 결과(완료·환불)는 그대로 알린다.
+        const balance = await turns.getBalance(userId).catch(() => null);
         hub.publish(
           turnId,
           completed
