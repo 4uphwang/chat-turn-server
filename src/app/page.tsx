@@ -253,8 +253,9 @@ export default function DemoPage() {
             </div>
           </div>
           <p className={styles.sum}>
-            원장 합계 {activity ? won(activity.ledger_sum) : '–'} {matches ? '=' : '≠'} 잔액{' '}
-            {activity ? won(activity.balance) : '–'}
+            {activity
+              ? `원장 합계 ${won(activity.ledger_sum)} ${matches ? '=' : '≠'} 잔액 ${won(activity.balance)}`
+              : '통장을 불러오는 중이에요.'}
           </p>
           <table className={styles.table}>
             <thead>
