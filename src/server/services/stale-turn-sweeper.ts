@@ -26,3 +26,18 @@ export async function sweepStaleTurns(d: { billing: BillingRepo; turns: TurnRepo
   }
   return swept;
 }
+
+/**
+ * 서버 안 주기 정리 작업(instrumentation.ts가 시작). 한 회차가 실패해도 로그만 남기고 다음 회차에 다시 한다.
+ * 타이머는 프로세스 종료를 붙잡지 않는다(unref). 돌려주는 함수로 멈춘다.
+ */
+export function startPeriodicSweep(sweep: () => Promise<number>, intervalMs: number): () => void {
+  const timer = setInterval(() => {
+    sweep().then(
+      (swept) => swept > 0 && console.log(`[sweeper] refunded ${swept} stale turn(s)`),
+      (error) => console.error('[sweeper] failed', error),
+    );
+  }, intervalMs);
+  timer.unref();
+  return () => clearInterval(timer);
+}

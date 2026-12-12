@@ -49,6 +49,8 @@ export const turns = pgTable(
     check('turns_status_valid', sql`${t.status} IN ('generating','completed','refunded')`),
     check('turns_cost_positive', sql`${t.cost} > 0`),
     check('turns_completed_has_body', sql`${t.status} <> 'completed' OR ${t.body} IS NOT NULL`),
+    // 환불된 턴은 사유가 있다. 없으면 읽는 쪽(toTurnRecord)이 그 턴을 다룰 수 없다.
+    check('turns_refunded_has_reason', sql`${t.status} <> 'refunded' OR ${t.failureReason} IS NOT NULL`),
     check(
       'turns_generating_has_lease',
       sql`${t.status} <> 'generating' OR ${t.leaseExpiresAt} IS NOT NULL`,
@@ -122,6 +124,3 @@ export const pricingChanges = pgTable(
   },
   (t) => [check('pricing_changes_price_positive', sql`${t.pricePerTurn} > 0 AND ${t.previousPricePerTurn} > 0`)],
 );
-
-export type TurnRow = typeof turns.$inferSelect;
-export type LedgerEntryRow = typeof ledgerEntries.$inferSelect;

@@ -17,8 +17,8 @@ describe('schema constraints', () => {
     const {
       rows: [turn],
     } = await pool.query(
-      `INSERT INTO turns (user_id, conversation_id, idempotency_key, status, cost)
-       VALUES ('u1', 'c1', 'k1', 'refunded', 10) RETURNING id`,
+      `INSERT INTO turns (user_id, conversation_id, idempotency_key, status, cost, failure_reason)
+       VALUES ('u1', 'c1', 'k1', 'refunded', 10, 'PROVIDER_FAILED') RETURNING id`,
     );
     // 원장 합계 = 잔액을 맞추려고 credit 10, debit −10, refund +10, 그리고 잔액 10 + 10 − 10 = 10.
     await pool.query(
@@ -53,5 +53,15 @@ describe('schema constraints', () => {
       ),
     ).rejects.toThrow(/turns_one_generating_per_conversation_uq/);
     await pool.query(`DELETE FROM turns`);
+  });
+
+  it('a refunded turn always has a failure reason (읽을 때 터지지 않게 DB가 막는다)', async () => {
+    await pool.query(`INSERT INTO wallets (user_id, balance) VALUES ('u1', 0)`);
+    await expect(
+      pool.query(
+        `INSERT INTO turns (user_id, conversation_id, idempotency_key, status, cost)
+         VALUES ('u1', 'c1', 'k1', 'refunded', 10)`,
+      ),
+    ).rejects.toThrow(/turns_refunded_has_reason/);
   });
 });

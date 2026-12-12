@@ -1,0 +1,1 @@
+ALTER TABLE "turns" ADD CONSTRAINT "turns_refunded_has_reason" CHECK ("turns"."status" <> 'refunded' OR "turns"."failure_reason" IS NOT NULL);

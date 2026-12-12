@@ -15,6 +15,7 @@ import * as sweepRoute from '@/app/api/maintenance/sweep/route';
 import * as activityRoute from '@/app/api/users/[userId]/activity/route';
 import * as pricingRoute from '@/app/api/pricing/route';
 import * as adminPricingRoute from '@/app/api/admin/pricing/route';
+import * as healthRoute from '@/app/api/health/route';
 import { CrashPlan } from './crash-plan';
 import { assertLedgerMatchesBalance, resetDb } from './db';
 
@@ -110,6 +111,7 @@ export function useTestApp(
     getBalance: (userId: string) =>
       balanceRoute.GET(new Request(`${BASE}/api/users/${userId}/balance`), { params: Promise.resolve({ userId }) }),
     getPricing: () => pricingRoute.GET(),
+    getHealth: () => healthRoute.GET(),
     putPricing: (body: unknown, token?: string) =>
       adminPricingRoute.PUT(
         new Request(`${BASE}/api/admin/pricing`, {
@@ -124,9 +126,8 @@ export function useTestApp(
           ...json(body),
           headers: { 'content-type': 'application/json', ...bearer(token) },
         }),
-        {
-        params: Promise.resolve({ userId }),
-      }),
+        { params: Promise.resolve({ userId }) },
+      ),
   };
 }
 

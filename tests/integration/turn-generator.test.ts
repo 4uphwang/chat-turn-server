@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import type { AiProvider } from '@/server/ai-provider/ai-provider';
 import { createFakeAiProvider, FAKE_RESPONSE } from '@/server/ai-provider/fake-ai-provider';
 import { testConfig, type AppConfig } from '@/server/config';
@@ -105,8 +105,11 @@ describe('TurnGenerator', () => {
     const leaseAt = async () =>
       (await handle.pool.query(`SELECT lease_expires_at FROM turns WHERE id = $1`, [id])).rows[0].lease_expires_at as Date;
     const first = await leaseAt();
-    await sleep(160);
-    expect((await leaseAt()).getTime()).toBeGreaterThan(first.getTime());
+    // 연장(100ms마다)이 한 번 일어날 때까지 본다. 고정 대기가 아니라서 느린 머신에서도 흔들리지 않는다.
+    await vi.waitFor(async () => expect((await leaseAt()).getTime()).toBeGreaterThan(first.getTime()), {
+      timeout: 240,
+      interval: 10,
+    });
     await generator.drain();
     expect(await turns.getTurn(id)).toMatchObject({ status: 'refunded', failureReason: 'TURN_TIMEOUT' });
     expect(last(events)).toMatchObject({ event: 'error', data: { code: 'TURN_TIMEOUT', refunded: true, balance: 50 } });

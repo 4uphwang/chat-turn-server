@@ -20,10 +20,10 @@ export interface DoneEventData {
 }
 
 export interface ErrorEventData {
-  turn_id: string | null;
+  turn_id: string;
   code: ErrorCode;
   refunded: boolean;
-  /** 잔액을 읽지 못한 경우(INTERNAL_ERROR)에만 null */
+  /** 끝난 뒤 잔액. 그 순간 잔액을 읽지 못하면 null(DB 오류 등) */
   balance: number | null;
 }
 

@@ -63,15 +63,17 @@ function parseBlocks(buffer: string): { events: SseEvent[]; rest: string } {
 }
 
 export default function DemoPage() {
-  const [userId, setUserId] = useState('u1');
+  // 입력칸은 친 그대로 두고, 요청에 쓰는 사용자 ID만 다듬는다(비우면 u1).
+  const [userInput, setUserInput] = useState('u1');
+  const userId = userInput.trim() || 'u1';
   const [message, setMessage] = useState('오늘 날씨 어때?');
   const [behavior, setBehavior] = useState<BehaviorType>('ok');
   const [count, setCount] = useState(5);
   const [activity, setActivity] = useState<ActivityView | null>(null);
   const [logs, setLogs] = useState<StreamLog[]>([]);
   const [notice, setNotice] = useState<string | null>(null);
-  // "같은 키로 다시"가 쓸 요청: 키와 그 키를 보낸 대화를 함께 둔다(다른 대화의 키로 이 대화를 막지 않게)
-  const [lastSent, setLastSent] = useState<{ key: string; conversationId: string } | null>(null);
+  // "같은 키로 다시"가 쓸 요청: 보냈던 요청을 통째로 둔다. 키는 사용자별이라, 입력칸의 지금 사용자로 보내면 다른 사람의 새 턴이 된다.
+  const [lastSent, setLastSent] = useState<Outgoing | null>(null);
   // 'demo' 대화로 지금 받고 있는 요청 수. 화면 로그는 최근 몇 개만 남기므로 로그에서 유추하지 않는다.
   const [demoInFlight, setDemoInFlight] = useState(0);
   // 지금의 1회 가격(GET /api/pricing). 관리자가 바꾸면 다음 턴부터 적용된다.
@@ -81,13 +83,18 @@ export default function DemoPage() {
   const controllers = useRef(new Set<AbortController>());
   const nextLogId = useRef(1);
 
+  // 지금 보고 있는 사용자. 늦게 온 이전 사용자의 응답이 화면을 덮지 않게 비교한다.
+  const currentUser = useRef(userId);
   const refresh = useCallback(async () => {
     try {
       const [res, pricing] = await Promise.all([
         fetch(`/api/users/${encodeURIComponent(userId)}/activity`, { cache: 'no-store' }),
         fetch('/api/pricing', { cache: 'no-store' }),
       ]);
-      if (res.ok) setActivity(await res.json());
+      if (userId === currentUser.current) {
+        // 읽지 못하면(잘못된 ID 등) 비운다. 돈을 확인하는 화면이라 다른 사용자의 통장을 남겨 두지 않는다.
+        setActivity(res.ok ? await res.json() : null);
+      }
       if (pricing.ok) setPrice((await pricing.json()).price_per_turn);
     } catch {
       // 서버가 잠시 내려가 있으면 다음 주기에 다시 읽는다
@@ -182,7 +189,7 @@ export default function DemoPage() {
           if (e.event === 'turn') {
             started = true;
             update(id, (l) => ({ ...l, turnId: e.data.turn_id, cost: e.data.cost }));
-            setLastSent({ key: out.key, conversationId: out.conversationId });
+            setLastSent(out);
           }
           if (e.event === 'delta') update(id, (l) => ({ ...l, text: l.text + e.data.text }));
           if (e.event === 'done') update(id, (l) => ({ ...l, outcome: { kind: 'done', balance: e.data.balance } }));
@@ -198,7 +205,7 @@ export default function DemoPage() {
     } catch {
       update(id, (l) => ({ ...l, outcome: { kind: 'cut' } }));
       // turn 이벤트 전에 끊기면 턴이 시작됐는지 모른다. 같은 키로 다시 보내면 확인된다(차감은 최대 한 번).
-      if (!started) setLastSent({ key: out.key, conversationId: out.conversationId });
+      if (!started) setLastSent(out);
     } finally {
       controllers.current.delete(controller);
       if (demo) setDemoInFlight((n) => n - 1);
@@ -273,14 +280,15 @@ export default function DemoPage() {
         headers: { 'content-type': 'application/json', authorization: `Bearer ${adminToken}` },
         body: JSON.stringify({ price_per_turn: value }),
       });
-      const body = await res.json();
+      // 앞단 프록시의 HTML 오류처럼 JSON이 아닌 응답도 "서버에 닿지 못함"이 아니라 그 상태 코드로 알린다.
+      const body = await res.json().catch(() => ({}));
       if (res.ok) {
         setPrice(body.price_per_turn);
         setNotice(`1회 가격을 ${won(body.price_per_turn)}코인으로 바꿨어요. 다음 턴부터 적용되고, 이미 시작한 턴은 낸 만큼 그대로예요.`);
       } else if (res.status === 401) {
         setNotice('관리자 토큰이 맞지 않아요. 서버의 ADMIN_TOKEN과 같은 값을 넣으세요(설정하지 않았으면 가격을 바꿀 수 없어요).');
       } else {
-        setNotice(`가격을 바꾸지 못했어요: ${body.message ?? body.code}`);
+        setNotice(`가격을 바꾸지 못했어요: ${body.message ?? body.code ?? `HTTP ${res.status}`}`);
       }
     } catch {
       setNotice('서버에 닿지 못했어요. 서버가 켜져 있는지 확인하세요.');
@@ -316,7 +324,15 @@ export default function DemoPage() {
         <div className={styles.wallet}>
           <label className={styles.field}>
             <span>사용자</span>
-            <input value={userId} onChange={(e) => setUserId(e.target.value.trim() || 'u1')} />
+            <input
+              value={userInput}
+              onChange={(e) => {
+                const next = e.target.value.trim() || 'u1';
+                currentUser.current = next;
+                if (next !== userId) setActivity(null);
+                setUserInput(e.target.value);
+              }}
+            />
           </label>
           <p className={styles.balance}>
             <span className={styles.balanceNumber}>{activity ? won(activity.balance) : '–'}</span>
@@ -373,7 +389,7 @@ export default function DemoPage() {
             <button type="button" className={styles.primary} onClick={sendNew}>
               {queue.length > 0 ? `보내기 (대기 ${queue.length})` : '보내기'}
             </button>
-            <button type="button" onClick={() => lastSent && void send(outgoing(lastSent.key, '같은 키로 다시', lastSent.conversationId))}
+            <button type="button" onClick={() => lastSent && void send({ ...lastSent, label: '같은 키로 다시' })}
               disabled={!lastSent}>
               같은 키로 다시 보내기
             </button>

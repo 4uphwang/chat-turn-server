@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import { BillingRepo } from '@/server/repo/billing-repo';
 import { TurnRepo } from '@/server/repo/turn-repo';
-import { sweepStaleTurns } from '@/server/services/stale-turn-sweeper';
+import { startPeriodicSweep, sweepStaleTurns } from '@/server/services/stale-turn-sweeper';
 import { useTestDb } from '../helpers/db';
 
 describe('stale-turn-sweeper', () => {
@@ -53,5 +53,42 @@ describe('stale-turn-sweeper', () => {
     expect((await turns.getTurn(broken))?.status).toBe('generating');
     expect(await sweepStaleTurns({ billing, turns })).toBe(1);
     expect(ids).toHaveLength(3);
+  });
+});
+
+describe('periodic sweep (the in-server timer that instrumentation.ts starts)', () => {
+  const handle = useTestDb();
+  const billing = new BillingRepo(handle);
+  const turns = new TurnRepo(handle);
+
+  it('closes a stale turn on its own, without anyone calling sweep', async () => {
+    await billing.addCredits('u1', 50, 'c1');
+    await billing.debitAndStartTurn({ userId: 'u1', conversationId: 'c', idempotencyKey: 'k', owner: 'g', leaseMs: 1 });
+    const log = vi.spyOn(console, 'log').mockImplementation(() => {});
+    const stop = startPeriodicSweep(() => sweepStaleTurns({ billing, turns }), 20);
+    try {
+      await vi.waitFor(async () => expect((await turns.findTurnByKey('u1', 'k'))?.status).toBe('refunded'), { timeout: 2000 });
+      expect(log).toHaveBeenCalledWith('[sweeper] refunded 1 stale turn(s)');
+    } finally {
+      stop();
+      log.mockRestore();
+    }
+  });
+
+  it('keeps running after a failed round and logs the failure', async () => {
+    const error = vi.spyOn(console, 'error').mockImplementation(() => {});
+    let rounds = 0;
+    const stop = startPeriodicSweep(async () => {
+      rounds += 1;
+      if (rounds === 1) throw new Error('db down');
+      return 0;
+    }, 10);
+    try {
+      await vi.waitFor(() => expect(rounds).toBeGreaterThanOrEqual(3), { timeout: 2000 });
+      expect(error).toHaveBeenCalledWith('[sweeper] failed', expect.any(Error));
+    } finally {
+      stop();
+      error.mockRestore();
+    }
   });
 });

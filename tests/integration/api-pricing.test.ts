@@ -2,6 +2,7 @@
 import { describe, expect, it } from 'vitest';
 import { testConfig } from '@/server/config';
 import { createContainer } from '@/server/container';
+import type { BillingHooks } from '@/server/repo/billing-repo';
 import { turnBody, useTestApp } from '../helpers/app';
 import { readSse } from '../helpers/sse';
 
@@ -96,5 +97,22 @@ describe('pricing API without an admin token configured', () => {
       const res = await app.putPricing({ price_per_turn: 15 }, token);
       expect(res.status).toBe(401);
     }
+  });
+});
+
+describe('price is read after the wallet lock', () => {
+  const hooks: BillingHooks = {};
+  const app = useTestApp({ adminToken: TOKEN, billingHooks: hooks });
+
+  it('a turn that waited on the wallet lock while the price changed pays the new price', async () => {
+    await app.postCredits('u1', { amount: 50, idempotency_key: 'c1' });
+    // 지갑 잠금을 쥔 바로 그 순간에 관리자가 가격을 바꾼다. 가격을 잠금 앞에서 읽었다면 옛 가격(10)이 빠진다.
+    hooks.afterWalletLock = async () => {
+      hooks.afterWalletLock = undefined;
+      expect((await app.putPricing({ price_per_turn: 30 }, TOKEN)).status).toBe(200);
+    };
+    const events = await readSse(await app.postTurn(turnBody('k1')));
+    expect(events[0]).toMatchObject({ event: 'turn', data: { cost: 30 } });
+    expect(events.at(-1)).toMatchObject({ event: 'done', data: { balance: 20 } });
   });
 });

@@ -1,10 +1,11 @@
 # 코인 차감 AI 채팅 — 메시지 한 턴 서버
 
-메시지 한 번에 코인을 내고(처음 가격 10, 관리자가 DB 설정으로 바꿈), AI 답을 SSE로 한 글자씩 받는 서버예요.
+메시지 한 번에 코인을 내고(처음 가격 10, 관리자가 API로 바꿈), AI 답을 SSE로 한 글자씩 받는 서버예요.
 공급사가 끊기거나, 사용자가 다시 보내거나, 서버가 죽어도 **잔액과 원장이 맞도록** 만드는 데 집중했어요.
 
 - 스택: Next.js 16 App Router(`next start`, Node 런타임) · Drizzle ORM · Postgres 16 · Vitest · docker compose
 - 설계 메모: [docs/DESIGN.md](docs/DESIGN.md) · AI 도구 메모: [docs/AI_NOTES.md](docs/AI_NOTES.md)
+- 돈이 맞는 이유를 코드로 보려면: 돈이 움직이는 SQL은 모두 [`src/server/repo/billing-repo.ts`](src/server/repo/billing-repo.ts), 생성·임대는 [`src/server/generation/turn-generator.ts`](src/server/generation/turn-generator.ts), 멈춘 턴 정리는 [`src/server/services/stale-turn-sweeper.ts`](src/server/services/stale-turn-sweeper.ts), 상황 1~6 재현은 [`tests/scenarios/`](tests/scenarios)에 있어요.
 
 ## 1. 실행과 테스트
 
@@ -25,7 +26,7 @@ npm test                           # 테스트 DB는 TEST_DATABASE_URL (기본 �
 npm run test:cov                   # 커버리지 100% 관문까지
 ```
 
-`ADMIN_TOKEN`(16자 이상)을 주지 않으면 가격 변경은 닫혀 있고, 나머지는 그대로 돌아요. 충전(A4)과 정리 작업 실행(A5)은 운영에서 관리자 전용이에요. compose는 데모·채점용으로 `TEST_APIS_OPEN=true`를 켜서 토큰 없이 열어 두었어요(`TEST_APIS_OPEN=false docker compose up`이면 이 둘도 `Authorization: Bearer <ADMIN_TOKEN>`이 필요해요). 포트를 바꾸려면 `DB_PORT`, `APP_PORT` 환경 변수를 쓰세요. 정리 작업을 손으로 한 번 돌리려면 `DATABASE_URL=postgres://chat:chat@localhost:54329/chat npm run sweep`(compose로 띄웠다면 `docker compose exec app npm run sweep`)이에요.
+`ADMIN_TOKEN`(16자 이상)을 주지 않으면 가격 변경은 닫혀 있고, 나머지는 그대로 돌아요. 충전(A4)과 정리 작업 실행(A5)은 운영에서 관리자 전용이에요. compose는 데모·채점용으로 `TEST_APIS_OPEN=true`를 켜서 토큰 없이 열어 두었어요(`TEST_APIS_OPEN=false docker compose up`이면 이 둘도 `Authorization: Bearer <ADMIN_TOKEN>`이 필요하니, 그때는 `ADMIN_TOKEN`도 함께 주세요. 둘 다 없으면 충전·정리 API는 아무도 못 써요. 서버 안 주기 정리는 그대로 돌아요). 포트를 바꾸려면 `DB_PORT`, `APP_PORT` 환경 변수를 쓰세요. 정리 작업을 손으로 한 번 돌리려면 `DATABASE_URL=postgres://chat:chat@localhost:54329/chat npm run sweep`(compose로 띄웠다면 `docker compose exec app npm run sweep`)이에요.
 
 ### 데모 화면 (`http://localhost:3000`)
 
@@ -51,6 +52,7 @@ npm run test:cov                   # 커버리지 100% 관문까지
 | A4 | `POST /api/users/{userId}/credits` | `{amount, idempotency_key}` | `{balance, applied}` (같은 키는 한 번만 반영, 다시 오면 `applied:false`). 관리자 전용, `TEST_APIS_OPEN=true`면 토큰 없이 |
 | A5 | `POST /api/maintenance/sweep` | | `{swept}`. 관리자 전용, `TEST_APIS_OPEN=true`면 토큰 없이 |
 | | `GET /api/users/{userId}/activity` | | 데모 화면용: `{balance, ledger_sum, entries, turns}` (최근 50개씩) |
+| | `GET /api/health` | | `{status: "ok"}`. DB에 못 닿으면 500. compose 헬스체크가 써요 |
 | | `GET /api/pricing` | | `{price_per_turn, updated_at}` 지금의 1회 가격(누구나 읽음) |
 | | `PUT /api/admin/pricing` | 헤더 `Authorization: Bearer <ADMIN_TOKEN>`, `{price_per_turn}` | `{price_per_turn, updated_at}`. 다음 턴부터 적용. 같은 값을 다시 보내도 결과가 같아서 멱등 키가 없어요 |
 
@@ -60,6 +62,17 @@ curl -X POST localhost:3000/api/users/u1/credits -H 'content-type: application/j
 curl -N -X POST localhost:3000/api/turns -H 'content-type: application/json' \
   -d '{"user_id":"u1","conversation_id":"c1","message":"안녕","idempotency_key":"k1","provider_behavior":{"type":"slow"}}'
 ```
+
+SSE 이벤트(`POST /api/turns`). 과제의 `turn`·`delta`·`done`·`error`를 그대로 따르고, 필드 이름은 아래와 같아요. 타입 정의는 `src/shared/api-types.ts`에 있어요.
+
+| 이벤트 | `data` | 비고 |
+|---|---|---|
+| `turn` | `{turn_id, status, cost}` | 처음 한 번. `status`는 `generating`·`completed`·`refunded`, `cost`는 이 턴이 낸 금액 |
+| `delta` | `{text}` | 글자 조각, 여러 번 |
+| `done` | `{turn_id, status: "completed", balance}` | 완료. `balance`는 완료 뒤 잔액 |
+| `error` | `{turn_id, code, refunded, balance}` | 실패. `code`는 아래 에러 코드, `refunded`는 환불 여부, `balance`는 그 뒤 잔액 |
+
+`balance`는 그 순간 잔액을 읽지 못하면(DB 오류 등) `null`이에요. 턴의 결과(완료·환불)는 이미 DB에 정해진 뒤라 결과는 그대로 알리고, 잔액은 `GET /api/users/{userId}/balance`로 다시 읽으면 돼요.
 
 `provider_behavior`는 가짜 공급사 동작을 고르는 테스트·데모 전용 입력이에요: `ok`(기본) · `fail-before-first-token`(`fail_times`) · `disconnect-after-n`(`n`, 기본 5) · `hang` · `slow`.
 
@@ -167,7 +180,7 @@ flowchart TB
 
 | 상황 | 처리 | 테스트 |
 |---|---|---|
-| S1 스트리밍 도중 공급사 끊김 | 실패를 감지해 같은 트랜잭션에서 턴 `refunded` + 잔액 +10 + 원장 refund. 첫 글자 전 실패는 1회 다시 시도 | `tests/scenarios/s1-provider-disconnect.test.ts` |
+| S1 스트리밍 도중 공급사 끊김 | 실패를 감지해 같은 트랜잭션에서 턴 `refunded` + 잔액 +cost(그 턴이 낸 금액) + 원장 refund. 첫 글자 전 실패는 1회 다시 시도 | `tests/scenarios/s1-provider-disconnect.test.ts` |
 | S2 네트워크가 끊겨 같은 요청 재전송 | 같은 키 조회가 잔액 확인보다 먼저. 진행 중이면 같은 턴에 다시 붙어 지금까지 글자를 한 번에 받고, 끝났으면 저장된 결과. 만든 서버가 죽은 턴(재시작 직후)이면 DB를 보며 기다리다가 임대가 끝나는 순간 정리 작업과 같은 조건으로 환불하고 `error`로 끝내요 | `s2-client-retry.test.ts` |
 | S3 본문 저장 후 「완료」 전 서버 다운 | 아래 해석 참고 | `s3-crash-before-complete.test.ts` |
 | S4 잔액 1회분, 두 기기 동시 전송 | 지갑 `FOR UPDATE`로 한 줄로 세워 한 건만 통과. 두 기기가 다른 대화에서 보내면 다른 건은 402(잔액 부족), 같은 대화에서 보내면 409(앞 답을 만드는 중)이고 어느 쪽이든 차감은 한 번. 두 경우 모두 실제로 겹쳤는지 확인해요 | `s4-concurrent-low-balance.test.ts` |
@@ -209,10 +222,10 @@ flowchart TB
 
 ## 7. 테스트와 커버리지
 
-- 테스트 파일 23개, 테스트 131개. 단위(설정·가짜 공급사·허브·큐·턴 행 변환) / 통합(실제 Postgres로 `billing-repo`, 생성기, 정리 작업, API 검증) / 시나리오(S1~S6, D4 상한).
+- 테스트 파일 24개, 테스트 145개. 단위(설정·가짜 공급사·허브·큐·턴 행 변환) / 통합(실제 Postgres로 `billing-repo`, 생성기, 정리 작업, API 검증) / 시나리오(S1~S6, D4 상한).
 - 모든 테스트가 끝날 때 **원장 합계 = 잔액**과 **턴과 원장의 짝**(모든 턴에 차감 줄이 있고, 환불 상태 ⇔ 환불 줄)을 검사해요. "완료면 본문 있음", "진행 중이면 임대 있음"은 DB CHECK 제약이 지켜요.
 - 커버리지 관문: `src/server/**` 줄·분기·함수·문장 **100%**(표 선언뿐인 `schema.ts`만 제외). `v8 ignore` 주석은 **0개**예요. 관문은 `npm run test:cov`에 있어요. 채점용 `docker compose run --rm --build test`는 테스트가 하나라도 실패하면 실패하고, 커버리지는 출력만 해요. 느린 머신에서 시간에 기대는 분기 하나 때문에 테스트는 다 통과했는데 명령이 실패하는 일을 막으려고요.
-- 동시성 확인: 시작·환불 100쌍 동시 실행과 정리 작업 2개 동시 실행에서 데드락 0건.
+- 동시성 확인: 시작·환불 100쌍 동시 실행(`billing-repo-finish.test.ts`)과 정리 작업 2개 동시 실행(`sweeper.test.ts`)에서 데드락 0건.
 
 ## 8. 못 한 부분과 하려면
 
@@ -227,6 +240,9 @@ flowchart TB
 | 테스트가 끼우는 자리가 운영 코드에 있음 | 트랜잭션 훅(`BillingHooks`)과 서버 다운 흉내(`GeneratorHooks`)를 생성자로 주입받는 자리가 있어요. 운영에서는 비어 있고 다운 예약표는 `tests/helpers/crash-plan.ts`에 있지만, 생성기 본문에는 다운 지점 확인 세 줄이 남아요 |
 | 오래 조용한 스트림의 연결 유지 | 다른 서버가 만드는 답을 기다리는 동안 `turn` 뒤로 한동안 아무것도 안 나가요. 유휴 시간 제한이 짧은 프록시를 거치면 주기적으로 SSE 주석(`: ping`)을 보내야 해요 |
 | 오래된 원장 정리 | 원장은 계속 쌓여요. 기간별 잔액 스냅샷을 두고 그 뒤만 합산하면 돼요 |
+| 조회 API의 소유자 확인 | `GET /api/turns/{id}`, 잔액, 활동 조회는 id만 알면 누구나 읽어요(턴 id는 추측하기 어려운 UUID). 인증을 붙이면 세션의 사용자와 턴의 `user_id`가 같은지 확인해야 해요 |
+| 요청 본문 크기 제한 | 메시지는 4000자에서 자르지만(400), 본문을 다 읽은 뒤에 확인해요. 앞단 프록시나 `content-length` 검사로 큰 본문을 읽기 전에 막아야 해요 |
+| 배포 때 진행 중 턴 기다리기 | 서버가 종료 신호를 받으면 그대로 내려가고, 만들던 턴은 임대가 끝난 뒤 정리 작업이 환불해요(돈은 맞음). 답을 살리려면 종료 신호에서 새 턴을 막고 진행 중 생성이 끝날 때까지(최대 120초) 기다린 뒤 내려가야 해요 |
 
 ## 9. 확장 아이디어
 

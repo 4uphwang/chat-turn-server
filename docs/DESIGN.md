@@ -6,16 +6,16 @@
 
 ```mermaid
 stateDiagram-v2
-  [*] --> generating : ① 지갑 잠금 → 같은 키 조회 → 같은 대화의 진행 중 턴 확인 → 잔액 확인 → −10 → 턴 INSERT → 원장 debit
+  [*] --> generating : ① 지갑 잠금 → 같은 키 조회 → 같은 대화의 진행 중 턴 확인 → 잔액 확인 → −가격 → 턴 INSERT(cost = 가격) → 원장 debit
   generating --> generating : 임대 연장 (5초마다)
   generating --> completed : ② 본문 + completed 한 문장
-  generating --> refunded : ③ 공급사 실패 · 시간 초과 · 전체 상한 → +10, 원장 refund
+  generating --> refunded : ③ 공급사 실패 · 시간 초과 · 전체 상한 → +cost, 원장 refund
   generating --> refunded : ③ 정리 작업 (임대 만료)
   completed --> [*]
   refunded --> [*]
 ```
 
-상태는 셋이에요. 「접수」를 따로 두지 않은 건 접수가 차감과 한 트랜잭션이라 접수만 된 턴이 없어서고, 「실패」를 따로 두지 않은 건 실패는 언제나 전액 환불이라 `refunded`(사유는 `failure_reason`) 하나로 충분해서예요. 그리고 끝 상태(`completed`, `refunded`)로 가는 길은 `WHERE status = 'generating'` 조건부 UPDATE 하나뿐이에요. 그래서 누가 몇 번 오든 한 턴은 한 번만 끝나요. DB 제약도 상태를 지켜요: 완료면 본문이 있고(`turns_completed_has_body`), 진행 중이면 임대가 있어요(`turns_generating_has_lease`).
+상태는 셋이에요. 「접수」를 따로 두지 않은 건 접수가 차감과 한 트랜잭션이라 접수만 된 턴이 없어서고, 「실패」를 따로 두지 않은 건 실패는 언제나 전액 환불이라 `refunded`(사유는 `failure_reason`) 하나로 충분해서예요. 그리고 끝 상태(`completed`, `refunded`)로 가는 길은 `WHERE status = 'generating'` 조건부 UPDATE 하나뿐이에요. 그래서 누가 몇 번 오든 한 턴은 한 번만 끝나요. DB 제약도 상태를 지켜요: 완료면 본문이 있고(`turns_completed_has_body`), 환불이면 사유가 있고(`turns_refunded_has_reason`), 진행 중이면 임대가 있어요(`turns_generating_has_lease`).
 
 ## 2. 어느 단계에서 실패해도 잔액과 원장이 맞는 이유
 
@@ -27,7 +27,7 @@ stateDiagram-v2
 | 생성 중 (글자 전송, 임대 연장) | 턴이 `generating`으로 남아요 | 돈은 ①에서 이미 맞아요. 임대가 끝나면 정리 작업이 ③으로 환불해요(S6) |
 | ② 완료 커밋 전 | 본문은 메모리에만 있다가 사라져요 | 턴은 `generating` → 정리 작업이 환불(S3 앞쪽) |
 | ② 완료 커밋 후, `done` 전송 전 | 턴은 완료, 과금 유지 | 본문과 완료가 한 문장이라 "본문 있는데 미완료"가 없어요. 같은 키 재전송이 본문을 받아요(S3 뒤쪽) |
-| ③ 환불 | 롤백되면 턴은 `generating` 그대로 | 상태 변경·잔액 +10·원장 refund가 한 트랜잭션. 다음 정리 작업이 다시 해요 |
+| ③ 환불 | 롤백되면 턴은 `generating` 그대로 | 상태 변경·잔액 +cost(그 턴이 낸 금액)·원장 refund가 한 트랜잭션. 다음 정리 작업이 다시 해요 |
 
 예상 못 한 오류(DB 끊김)로 생성기가 무너져도 같은 길을 타요. 턴을 끝내기 전이면 스트림은 `INTERNAL_ERROR`(`refunded:false`)로 닫고, 진행 중으로 남은 턴은 임대가 끝나면 정리 작업이 환불해요. 완료를 저장한 뒤라면 턴은 완료 그대로이고 스트림은 `done`으로 끝나요.
 

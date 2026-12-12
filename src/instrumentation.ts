@@ -7,14 +7,15 @@ export async function register(): Promise<void> {
   if (g[flag]) return; // 개발 모드 핫 리로드에서 두 번 등록하지 않는다
   g[flag] = true;
 
-  const { getContainer } = await import('./server/container');
-  const container = getContainer();
-  const timer = setInterval(() => {
-    container.sweep().then(
-      (swept) => swept > 0 && console.log(`[sweeper] refunded ${swept} stale turn(s)`),
-      (error) => console.error('[sweeper] failed', error),
-    );
-  }, container.config.sweepIntervalMs);
-  timer.unref();
-  console.log(`[sweeper] every ${container.config.sweepIntervalMs}ms`);
+  try {
+    const { getContainer } = await import('./server/container');
+    const { startPeriodicSweep } = await import('./server/services/stale-turn-sweeper');
+    const container = getContainer();
+    startPeriodicSweep(() => container.sweep(), container.config.sweepIntervalMs);
+    console.log(`[sweeper] every ${container.config.sweepIntervalMs}ms`);
+  } catch (error) {
+    // 시작에 실패하면(설정 오류 등) 표시를 되돌려, 설정을 고친 뒤 다시 등록될 수 있게 한다.
+    g[flag] = false;
+    throw error;
+  }
 }
