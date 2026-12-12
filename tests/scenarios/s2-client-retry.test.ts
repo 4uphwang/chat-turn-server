@@ -26,7 +26,11 @@ describe('S2 client retry', () => {
     // 생성은 계속된다 (D1). 같은 키로 다시 보내면 같은 턴에 다시 붙는다.
     const second = await readSse(await app.postTurn(body));
     expect(turnIdOf(second)).toBe(turnId);
-    expect(second[1].event).toBe('delta');
+    // 끝날 때까지 기다렸다 한 번에 받는 게 아니라 이어 받는다: 지금까지 글자를 한 번에, 그다음 새 글자를 하나씩
+    const secondDeltas = second.flatMap((e) => (e.event === 'delta' ? [e.data.text] : []));
+    expect(secondDeltas[0].length).toBeGreaterThanOrEqual(3);
+    expect(secondDeltas[0].length).toBeLessThan(FAKE_RESPONSE.length);
+    expect(secondDeltas.length).toBeGreaterThan(1);
     expect(deltaText(second)).toBe(FAKE_RESPONSE);
     expect(second.at(-1)).toEqual({ event: 'done', data: { turn_id: turnId, status: 'completed', balance: 40 } });
 
@@ -155,5 +159,32 @@ describe('S2 client retry', () => {
     }
     await new Promise((r) => setTimeout(r, app.container().config.leaseMs));
     expect(await app.container().sweep()).toBe(1);
+  });
+
+  // 끝난 턴의 결과는 DB에 정해져 있다. 잔액만 못 읽었다면 결과는 그대로 주고 balance만 null로 둔다
+  // (INTERNAL_ERROR·refunded:false로 답하면 과금된 완료 턴이 "환불될 실패"처럼 보여 새 키로 다시 내게 된다).
+  it.each([
+    ['completed', { type: 'ok' } as const],
+    ['refunded', { type: 'disconnect-after-n', n: 3 } as const],
+  ])('a retry of a %s turn when the balance can not be read still returns the stored result, with balance null', async (_status, behavior) => {
+    await app.postCredits('u1', { amount: 50, idempotency_key: 'c1' });
+    const first = await readSse(await app.postTurn(turnBody('k7', behavior)));
+    const { turns } = app.container();
+    const original = turns.getBalance.bind(turns);
+    turns.getBalance = async () => {
+      throw new Error('db blip');
+    };
+    try {
+      const retry = await readSse(await app.postTurn(turnBody('k7', behavior)));
+      const stored = (await app.getTurn(turnIdOf(first)!).then((r) => r.json())) as { status: string; body: string | null };
+      const ending = first.at(-1)!;
+      expect(retry).toEqual([
+        { event: 'turn', data: { turn_id: turnIdOf(first), status: stored.status, cost: 10 } },
+        ...(stored.status === 'completed' ? [{ event: 'delta', data: { text: stored.body } }] : []),
+        { ...ending, data: { ...ending.data, balance: null } },
+      ]);
+    } finally {
+      turns.getBalance = original;
+    }
   });
 });

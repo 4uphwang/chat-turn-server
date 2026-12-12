@@ -13,8 +13,14 @@ export type Parsed<T> = { ok: true; value: T } | { ok: false; error: string };
 
 const isRecord = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v);
 
+/**
+ * 제어 문자(Cc)와 짝 없는 반쪽 문자(Cs). NUL은 Postgres text에 들어가지 않아 500이 되고,
+ * 반쪽 문자는 저장하면서 다른 글자로 바뀌어 서로 다른 ID가 같은 지갑·같은 키가 된다. 이모지 같은 짝 맞은 문자는 통과한다.
+ */
+const UNSAFE_ID_CHAR = /[\p{Cc}\p{Cs}]/u;
+
 export function isValidId(v: unknown): v is string {
-  return typeof v === 'string' && v.length > 0 && v.length <= MAX_ID_LENGTH;
+  return typeof v === 'string' && v.length > 0 && v.length <= MAX_ID_LENGTH && !UNSAFE_ID_CHAR.test(v);
 }
 
 const isInteger = (v: unknown): v is number => Number.isInteger(v);
@@ -41,9 +47,9 @@ function parseBehavior(v: unknown): ProviderBehavior | null {
 export function parseStartTurn(body: unknown): Parsed<StartTurnInput> {
   if (!isRecord(body)) return { ok: false, error: 'body must be a JSON object' };
   const { user_id, conversation_id, message, idempotency_key } = body;
-  if (!isValidId(user_id)) return { ok: false, error: `user_id must be 1~${MAX_ID_LENGTH} characters` };
-  if (!isValidId(conversation_id)) return { ok: false, error: `conversation_id must be 1~${MAX_ID_LENGTH} characters` };
-  if (!isValidId(idempotency_key)) return { ok: false, error: `idempotency_key must be 1~${MAX_ID_LENGTH} characters` };
+  if (!isValidId(user_id)) return { ok: false, error: `user_id must be 1~${MAX_ID_LENGTH} characters without control characters` };
+  if (!isValidId(conversation_id)) return { ok: false, error: `conversation_id must be 1~${MAX_ID_LENGTH} characters without control characters` };
+  if (!isValidId(idempotency_key)) return { ok: false, error: `idempotency_key must be 1~${MAX_ID_LENGTH} characters without control characters` };
   if (typeof message !== 'string' || message.length === 0 || message.length > MAX_MESSAGE_LENGTH) {
     return { ok: false, error: `message must be 1~${MAX_MESSAGE_LENGTH} characters` };
   }
@@ -61,7 +67,7 @@ export function parseCredits(body: unknown): Parsed<{ amount: number; idempotenc
   if (!isInteger(amount) || amount < 1 || amount > MAX_CREDIT_AMOUNT) {
     return { ok: false, error: `amount must be an integer between 1 and ${MAX_CREDIT_AMOUNT}` };
   }
-  if (!isValidId(idempotency_key)) return { ok: false, error: `idempotency_key must be 1~${MAX_ID_LENGTH} characters` };
+  if (!isValidId(idempotency_key)) return { ok: false, error: `idempotency_key must be 1~${MAX_ID_LENGTH} characters without control characters` };
   return { ok: true, value: { amount, idempotencyKey: idempotency_key } };
 }
 

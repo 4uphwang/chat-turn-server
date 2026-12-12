@@ -142,7 +142,8 @@ export class TurnService {
   }
 
   private async pushFinished(queue: EventQueue, turn: FinishedTurn, withTurnEvent = true): Promise<void> {
-    const balance = await this.d.turns.getBalance(turn.userId);
+    // 결과(완료·환불)는 DB에 이미 정해졌다. 잔액만 못 읽었으면 결과는 그대로 알리고 balance만 null로 둔다.
+    const balance = await this.d.turns.getBalance(turn.userId).catch(() => null);
     if (withTurnEvent) queue.push({ event: 'turn', data: { turn_id: turn.id, status: turn.status, cost: turn.cost } });
     for (const event of finishedEvents(turn, balance)) queue.push(event);
     queue.end();
@@ -150,7 +151,7 @@ export class TurnService {
 }
 
 /** 끝난 턴의 저장된 결과. 상태가 늘면 컴파일러가 여기서 빠진 경우를 알려 준다(모든 경우가 return). */
-function finishedEvents(turn: FinishedTurn, balance: number): SseEvent[] {
+function finishedEvents(turn: FinishedTurn, balance: number | null): SseEvent[] {
   switch (turn.status) {
     case 'completed':
       return [

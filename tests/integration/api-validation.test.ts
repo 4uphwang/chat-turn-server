@@ -32,6 +32,38 @@ describe('API validation and edges', () => {
     });
   });
 
+  // DB(text)에 넣을 수 없는 NUL과, 넣으면 다른 글자로 바뀌어 서로 다른 ID가 같아지는 짝 없는 반쪽 문자(서로게이트)는 400.
+  const BAD_IDS = [['NUL', 'u\u0000x'], ['a control character', 'u\u0007x'], ['a lone surrogate', 'u\ud800x']] as const;
+
+  it.each(BAD_IDS.flatMap(([name, bad]) => [
+    [`user_id with ${name}`, { ...turnBody('k1'), user_id: bad }],
+    [`conversation_id with ${name}`, { ...turnBody('k1'), conversation_id: bad }],
+    [`idempotency_key with ${name}`, { ...turnBody('k1'), idempotency_key: bad }],
+  ]))('turn with %s → 400 and no money moves', async (_name, body) => {
+    await app.postCredits('u1', { amount: 50, idempotency_key: 'c1' });
+    const res = await app.postTurn(body);
+    expect(res.status).toBe(400);
+    expect(await res.json()).toMatchObject({ code: 'VALIDATION_FAILED' });
+    expect(await count(`SELECT count(*) n FROM turns`)).toBe(0);
+  });
+
+  it.each(BAD_IDS)('credits and balance with %s in the id → 400 and no money moves', async (_name, bad) => {
+    for (const res of [
+      await app.postCredits(bad, { amount: 50, idempotency_key: 'c1' }),
+      await app.postCredits('u1', { amount: 50, idempotency_key: bad }),
+      await app.getBalance(bad),
+      await app.getActivity(bad),
+    ]) {
+      expect(res.status).toBe(400);
+    }
+    expect(await count(`SELECT count(*) n FROM ledger_entries`)).toBe(0);
+  });
+
+  it('ids with emoji and other scripts are fine (a surrogate pair is one character, not a lone half)', async () => {
+    const res = await app.postCredits('사용자😀', { amount: 50, idempotency_key: '키😀' });
+    expect(await res.json()).toEqual({ balance: 50, applied: true });
+  });
+
   it('credits past the balance cap → 409 BALANCE_LIMIT with the balance and the cap, and no money moves', async () => {
     await app.postCredits('u1', { amount: 1, idempotency_key: 'seed' });
     await app.pool.query(`UPDATE wallets SET balance = 999999999 WHERE user_id = 'u1'`);
